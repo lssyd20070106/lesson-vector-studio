@@ -1,0 +1,223 @@
+export type EducationStage = 'high_school' | 'university'
+export type ClassLevel = 'foundation' | 'standard' | 'honors'
+
+export type DiagramLayoutType =
+  | 'hierarchy_tree'
+  | 'logic_flow'
+  | 'compare_matrix'
+  | 'timeline_evo'
+  | 'board_layout'
+
+export type ThemeId =
+  | 'swiss_editorial'
+  | 'oxford_academic'
+  | 'obsidian_board'
+  | 'sage_science'
+  | 'mono_print'
+
+export type NodeEmphasis = 'normal' | 'key' | 'warning'
+
+export interface DiagramNode {
+  id: string
+  title: string
+  summary?: string
+  points: string[]
+  tag?: string
+  formula?: string
+  emphasis?: NodeEmphasis
+  /** 课堂挖空遮罩（上课时可点击揭示，导出双页 PPT 时第一页自动留白） */
+  masked?: boolean
+  /** 用于 timeline 的时间/阶段标签，或用于 matrix 的对比对象名 */
+  stageLabel?: string
+  /** 用于 logic_flow 的步骤间连接词（指向下一节点） */
+  nextLabel?: string
+}
+
+export interface BoardSideNote {
+  id: string
+  kind: 'formula' | 'warning' | 'example'
+  title: string
+  content: string
+}
+
+export interface LessonDiagram {
+  title: string
+  subtitle: string
+  rootConcept: string
+  nodes: DiagramNode[]
+  boardSideNotes: BoardSideNote[]
+  footerNote?: string
+}
+
+export interface MisconceptionItem {
+  id: string
+  tag: string
+  mistake: string
+  why: string
+  correction: string
+}
+
+export interface OpeningHook {
+  id: string
+  type: 'conflict' | 'case' | 'history'
+  title: string
+  script: string
+  questionChain: string[]
+}
+
+export interface QuizItem {
+  id: string
+  tier: 'foundation' | 'standard' | 'challenge'
+  targetConcept: string
+  question: string
+  answer: string
+  analysis: string
+}
+
+export interface LessonMeta {
+  title: string
+  subject: string
+  stage: EducationStage
+  classLevel: ClassLevel
+  duration: string
+  bigIdea: string
+}
+
+export interface LessonPrepPackage {
+  id: string
+  meta: LessonMeta
+  recommendedLayout: DiagramLayoutType
+  diagram: LessonDiagram
+  misconceptions: MisconceptionItem[]
+  openingHooks: OpeningHook[]
+  quizItems: QuizItem[]
+}
+
+/* ---------- 确定性 16:9 矢量排版原语（SVG 与原生 PPTX 共享同一套坐标） ---------- */
+
+/** 标准 16:9 幻灯片画幅（英寸）：13.333 x 7.5 */
+export const SLIDE_W = 13.333
+export const SLIDE_H = 7.5
+
+export interface RectPrimitive {
+  kind: 'rect'
+  id: string
+  nodeId?: string
+  x: number
+  y: number
+  w: number
+  h: number
+  radius?: number
+  fill: string
+  stroke?: string
+  strokeWidth?: number // pt
+  dash?: 'solid' | 'dash'
+  opacity?: number
+}
+
+export interface LinePrimitive {
+  kind: 'line'
+  id: string
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  stroke: string
+  strokeWidth: number // pt
+  dash?: 'solid' | 'dash'
+  arrowEnd?: boolean
+}
+
+export interface TextPrimitive {
+  kind: 'text'
+  id: string
+  nodeId?: string
+  x: number
+  y: number
+  w: number
+  h: number
+  text: string
+  lines: string[]
+  fontSize: number // pt
+  bold?: boolean
+  italic?: boolean
+  mono?: boolean
+  color: string
+  align?: 'left' | 'center' | 'right'
+  valign?: 'top' | 'middle' | 'bottom'
+  lineSpacing?: number
+}
+
+export interface CirclePrimitive {
+  kind: 'circle'
+  id: string
+  nodeId?: string
+  cx: number
+  cy: number
+  r: number
+  fill: string
+  stroke?: string
+  strokeWidth?: number
+}
+
+export interface MaskOverlayPrimitive {
+  kind: 'mask'
+  id: string
+  nodeId: string
+  x: number
+  y: number
+  w: number
+  h: number
+  radius?: number
+  label: string
+}
+
+export type VectorPrimitive =
+  | RectPrimitive
+  | LinePrimitive
+  | TextPrimitive
+  | CirclePrimitive
+  | MaskOverlayPrimitive
+
+export interface InteractiveHitbox {
+  nodeId: string
+  x: number
+  y: number
+  w: number
+  h: number
+  masked: boolean
+}
+
+export interface VectorScene {
+  width: number
+  height: number
+  background: string
+  layout: DiagramLayoutType
+  themeId: ThemeId
+  primitives: VectorPrimitive[]
+  hitboxes: InteractiveHitbox[]
+  /** 排版自检报告（溢出/缩放系数等） */
+  metrics: {
+    scaleFactor: number
+    nodeCount: number
+    primitiveCount: number
+    outOfBoundsCount: number
+  }
+}
+
+export interface LayoutOptions {
+  layout: DiagramLayoutType
+  themeId: ThemeId
+  maskMode: boolean
+  revealedIds?: Set<string>
+  fontScale?: number // 0.85 ~ 1.15
+  treeDirection?: 'top_down' | 'left_right'
+  compact?: boolean
+}
+
+export interface AIConfig {
+  providerId: string
+  endpoint: string
+  apiKey: string
+  model: string
+}
