@@ -109,3 +109,30 @@
   stroke-width: 2.6;
   stroke-opacity: 1;
 }
+
+/* 遮挡挖空逐层平滑消失动效（点击一下丝滑淡出，零重排） */
+.cg-mask-item {
+  cursor: pointer;
+  opacity: 1;
+  transform: scale(1);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 140ms ease;
+}
+
+.cg-mask-item:hover {
+  filter: brightness(0.97);
+}
+
+.cg-mask-item.cg-mask-revealed {
+  opacity: 0;
+  transform: scale(0.95);
+  pointer-events: none;
+}
+
+.cg-mask-item.cg-mask-next rect.cg-mask-rect {
+  stroke-width: 2.2;
+}

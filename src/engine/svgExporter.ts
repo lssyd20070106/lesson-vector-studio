@@ -70,10 +70,11 @@ function renderPrimitiveSvg(prim: VectorPrimitive, themeId: VectorScene['themeId
     const h = px(prim.h)
     const rx = (prim.radius ?? 0.06) * PX_PER_INCH
     const fs = (10 * PX_PER_INCH) / 72
+    const labelText = prim.order !== undefined ? `${prim.order}. ${prim.label}` : prim.label
     return [
-      `<g data-mask-node="${escXml(prim.nodeId)}">`,
+      `<g data-mask-node="${escXml(prim.nodeId)}"${prim.order !== undefined ? ` data-mask-order="${prim.order}"` : ''}>`,
       `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="${f(h)}" rx="${f(rx)}" ry="${f(rx)}" fill="${theme.maskBg}" stroke="${theme.maskBorder}" stroke-width="1.5" stroke-dasharray="6 4" />`,
-      `<text x="${f(x + w / 2)}" y="${f(y + h / 2)}" font-family="${FONT_SANS}" font-size="${f(fs)}" font-weight="600" fill="${theme.maskText}" text-anchor="middle" dominant-baseline="central">${escXml(prim.label)}</text>`,
+      `<text x="${f(x + w / 2)}" y="${f(y + h / 2)}" font-family="${FONT_SANS}" font-size="${f(fs)}" font-weight="600" fill="${theme.maskText}" text-anchor="middle" dominant-baseline="central">${escXml(labelText)}</text>`,
       `</g>`,
     ].join('')
   }

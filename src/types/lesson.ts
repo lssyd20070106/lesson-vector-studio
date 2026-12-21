@@ -209,6 +209,10 @@ export interface MaskOverlayPrimitive {
   h: number
   radius?: number
   label: string
+  /** 逐层消失序号（1-based，由排版引擎按当前揭示顺序自动分配） */
+  order?: number
+  /** 逻辑层级深度（0 = 第一层/公式/首步，1 = 第二层，依次递增） */
+  layer?: number
 }
 
 export type VectorPrimitive =
@@ -258,11 +262,19 @@ export interface VectorScene {
   }
 }
 
+export type MaskRevealOrder = 'branch_first' | 'layer_first'
+
 export interface LayoutOptions {
   layout: DiagramLayoutType
   themeId: ThemeId
   maskMode: boolean
   revealedIds?: Set<string>
+  /** 是否在遮挡块下方同时渲染真实答案内容（用于网页平滑淡出消失 & PPTX 单击退出动画） */
+  keepContentUnderMasks?: boolean
+  /** 全图逐层遮挡模式：自动遮住所有要点/公式/结论，保留标题作为提问提示 */
+  maskAllLayers?: boolean
+  /** 逐层消失顺序：按分支逐个揭晓 vs 按层级自上而下推进 */
+  maskRevealOrder?: MaskRevealOrder
   fontScale?: number // 0.85 ~ 1.15
   treeDirection?: 'top_down' | 'left_right'
   compact?: boolean

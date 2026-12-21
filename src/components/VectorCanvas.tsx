@@ -19,6 +19,10 @@ interface VectorCanvasProps {
   selectedNodeId?: string | null
   activeFieldKey?: string | null
   interactive?: boolean
+  /** 开启课堂逐层挖空演示态：暂停编辑热区，点击任意处或遮罩即可点一下消失一个 */
+  maskInteractive?: boolean
+  revealedMaskKeys?: ReadonlySet<string>
+  nextMaskKey?: string | null
   panMode?: boolean
   onSelectNode?: (nodeId: string) => void
   onEditField?: (anchor: InlineEditAnchor, nodeId?: string) => void
@@ -28,6 +32,7 @@ interface VectorCanvasProps {
   onLiveDragChange?: (delta: LiveDragDelta | null) => void
   onBackgroundClick?: () => void
   onToggleRevealMask?: (maskKey: string) => void
+  onRevealNextMask?: () => void
   className?: string
 }
 
@@ -58,6 +63,10 @@ function renderSvgPrimitive(
   prim: VectorPrimitive,
   themeId: VectorScene['themeId'],
   onToggleRevealMask?: (maskKey: string) => void,
+  maskOptions?: {
+    revealedMaskKeys?: ReadonlySet<string>
+    nextMaskKey?: string | null
+  },
 ) {
   const theme = ACADEMIC_THEMES[themeId]
 
@@ -150,17 +159,36 @@ function renderSvgPrimitive(
     const w = prim.w * PX
     const h = prim.h * PX
     const rx = (prim.radius ?? 0.06) * PX
-    const fs = (10 * PX) / 72
+    const fs = Math.min((10 * PX) / 72, Math.max(10.5, h * 0.42))
+    const isRevealed = Boolean(maskOptions?.revealedMaskKeys?.has(prim.maskKey))
+    const isNext = !isRevealed && maskOptions?.nextMaskKey === prim.maskKey
+    const showBadge = prim.order !== undefined && w >= 66 && h >= 22
+    const badgeR = Math.min(10.5, Math.max(7.5, h * 0.34))
+    const badgeCx = x + badgeR + 8
+    const badgeCy = y + h / 2
+    const textCenterX = showBadge ? x + badgeR * 2 + 12 + (w - badgeR * 2 - 14) / 2 : x + w / 2
+    const compactText = w < 140 ? (isNext ? '点此消失' : '点击消失') : prim.label
+    const displayLabel = !showBadge && prim.order !== undefined ? `${prim.order}. ${compactText}` : compactText
+
     return (
       <g
         key={prim.id}
-        className="cursor-pointer transition-opacity hover:opacity-85"
+        className={`cg-mask-item ${isRevealed ? 'cg-mask-revealed' : ''} ${isNext ? 'cg-mask-next' : ''}`}
+        aria-hidden={isRevealed || undefined}
         onClick={(e) => {
           e.stopPropagation()
-          onToggleRevealMask?.(prim.maskKey)
+          if (!isRevealed) {
+            onToggleRevealMask?.(prim.maskKey)
+          }
         }}
       >
+        <title>
+          {prim.order !== undefined
+            ? `第 ${prim.order} 层遮挡 · 点击消失揭示答案`
+            : '点击消失揭示答案'}
+        </title>
         <rect
+          className="cg-mask-rect"
           x={x}
           y={y}
           width={w}
@@ -168,21 +196,45 @@ function renderSvgPrimitive(
           rx={rx}
           ry={rx}
           fill={theme.maskBg}
-          stroke={theme.maskBorder}
-          strokeWidth={1.6}
-          strokeDasharray="6 4"
+          stroke={isNext ? theme.accent : theme.maskBorder}
+          strokeWidth={isNext ? 2.2 : 1.6}
+          strokeDasharray={isNext ? '7 3' : '6 4'}
         />
+        {showBadge && (
+          <>
+            <circle
+              cx={badgeCx}
+              cy={badgeCy}
+              r={badgeR}
+              fill={isNext ? theme.accent : theme.maskBorder}
+            />
+            <text
+              x={badgeCx}
+              y={badgeCy + 0.5}
+              fontFamily={FONT_MONO}
+              fontSize={Math.max(9.5, badgeR * 1.12)}
+              fontWeight={700}
+              fill="#FFFFFF"
+              textAnchor="middle"
+              dominantBaseline="central"
+              style={{ pointerEvents: 'none', userSelect: 'none' }}
+            >
+              {prim.order}
+            </text>
+          </>
+        )}
         <text
-          x={x + w / 2}
+          x={textCenterX}
           y={y + h / 2}
           fontFamily={FONT_SANS}
           fontSize={fs}
-          fontWeight={600}
-          fill={theme.maskText}
+          fontWeight={isNext ? 700 : 600}
+          fill={isNext ? theme.accent : theme.maskText}
           textAnchor="middle"
           dominantBaseline="central"
+          style={{ pointerEvents: 'none', userSelect: 'none' }}
         >
-          {prim.label}
+          {displayLabel}
         </text>
       </g>
     )
@@ -234,6 +286,9 @@ export const VectorCanvas = memo(function VectorCanvas({
   selectedNodeId,
   activeFieldKey,
   interactive = true,
+  maskInteractive = false,
+  revealedMaskKeys,
+  nextMaskKey,
   panMode = false,
   onSelectNode,
   onEditField,
@@ -243,6 +298,7 @@ export const VectorCanvas = memo(function VectorCanvas({
   onLiveDragChange,
   onBackgroundClick,
   onToggleRevealMask,
+  onRevealNextMask,
   className = '',
 }: VectorCanvasProps) {
   const svgRef = useRef<SVGSVGElement | null>(null)
@@ -284,8 +340,13 @@ export const VectorCanvas = memo(function VectorCanvas({
     () =>
       scene.primitives
         .filter((p) => p.kind === 'mask')
-        .map((p) => renderSvgPrimitive(p, scene.themeId, onToggleRevealMask)),
-    [scene.primitives, scene.themeId, onToggleRevealMask],
+        .map((p) =>
+          renderSvgPrimitive(p, scene.themeId, onToggleRevealMask, {
+            revealedMaskKeys,
+            nextMaskKey,
+          }),
+        ),
+    [scene.primitives, scene.themeId, onToggleRevealMask, revealedMaskKeys, nextMaskKey],
   )
 
   // 按 fieldKey 聚合所有可点击原地编辑的文字/胶囊包围盒
@@ -543,14 +604,22 @@ export const VectorCanvas = memo(function VectorCanvas({
     }
   }, [activeDrag, scene.handles, scene.hitboxes, theme.isDark, vw])
 
+  const editInteractive = interactive && !maskInteractive
+
   return (
     <svg
       ref={svgRef}
       viewBox={`0 0 ${vw} ${vh}`}
-      className={`block w-full h-auto select-none ${panMode ? 'cursor-grab' : ''} ${className}`}
+      className={`block w-full h-auto select-none ${panMode ? 'cursor-grab' : maskInteractive && nextMaskKey ? 'cursor-pointer' : ''} ${className}`}
       role="img"
       aria-label="16:9 教学矢量图实时画布"
-      onClick={() => onBackgroundClick?.()}
+      onClick={() => {
+        if (maskInteractive) {
+          onRevealNextMask?.()
+        } else {
+          onBackgroundClick?.()
+        }
+      }}
     >
       <rect x={0} y={0} width={vw} height={vh} fill={scene.background} />
 
@@ -558,7 +627,7 @@ export const VectorCanvas = memo(function VectorCanvas({
       {basePrimitivesLayer}
 
       {/* 卡片整体选中外框（支持按住自由拖动卡片微调位置，单击弹出编辑） */}
-      {interactive &&
+      {editInteractive &&
         scene.hitboxes.map((hb) => {
           const isSelected = selectedNodeId === hb.nodeId
           const isDraggingNode = activeDrag?.moved && activeDrag.kind === 'node' && activeDrag.nodeId === hb.nodeId
@@ -590,7 +659,7 @@ export const VectorCanvas = memo(function VectorCanvas({
         })}
 
       {/* 精确到每一行文字 / 公式 / 胶囊 / 副板书的“点哪改哪 & 拖卡片走”纯 CSS 热区 */}
-      {interactive &&
+      {editInteractive &&
         !panMode &&
         fieldRegions.map((reg) => {
           const anchor: InlineEditAnchor = {
@@ -646,7 +715,7 @@ export const VectorCanvas = memo(function VectorCanvas({
       {maskPrimitivesLayer}
 
       {/* 连接处可拖动触点层（拖动触点时，关联连接线 / 总线 / 里程碑胶囊实时联动跟随） */}
-      {interactive &&
+      {editInteractive &&
         !panMode &&
         onMoveHandle &&
         scene.handles.map((handle) => {

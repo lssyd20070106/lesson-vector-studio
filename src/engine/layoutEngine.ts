@@ -607,6 +607,8 @@ function hasCustomMaskFields(node: DiagramNode): boolean {
 /** 判断某卡片是否处于「整卡正文挖空」状态 */
 function isWholeCardMasked(node: DiagramNode, opts: LayoutOptions): boolean {
   if (!opts.maskMode) return false
+  // 全图逐层遮挡模式下拆分为逐条遮挡，不再合并成一整块，确保点一下消失一层
+  if (opts.maskAllLayers) return false
   const wholeKey = `${node.id}::all`
   if (opts.revealedIds?.has(wholeKey) || opts.revealedIds?.has(node.id)) return false
   if (hasCustomMaskFields(node)) {
@@ -617,6 +619,7 @@ function isWholeCardMasked(node: DiagramNode, opts: LayoutOptions): boolean {
 
 /**
  * 判断卡片内某个精确子项（如 'formula' | 'conclusion' | 'point.0'）是否应挖空。
+ * - 若开启全图逐层遮挡（maskAllLayers），所有正文要点/公式/结论均逐条遮挡；
  * - 若老师手动配置了 maskedFields，只挖空选中的精确位置；
  * - 若未配 maskedFields 且 legacyDefault 为 true，则跟随整卡 masked 开关。
  */
@@ -629,6 +632,7 @@ function isSlotMasked(
   if (!opts.maskMode) return false
   const maskKey = `${node.id}::${slot}`
   if (opts.revealedIds?.has(maskKey) || opts.revealedIds?.has(node.id)) return false
+  if (opts.maskAllLayers) return true
   if (hasCustomMaskFields(node)) {
     return node.maskedFields!.includes('all') || node.maskedFields!.includes(slot)
   }
@@ -637,6 +641,7 @@ function isSlotMasked(
 
 function isNodeMasked(node: DiagramNode, opts: LayoutOptions): boolean {
   if (!opts.maskMode) return false
+  if (opts.maskAllLayers) return true
   if (hasCustomMaskFields(node)) {
     return node.maskedFields!.some((slot) => isSlotMasked(node, slot, opts))
   }
@@ -798,8 +803,9 @@ function renderAcademicCard(
 
   const bodyTopY = curY
   const remainH = box.y + box.h - bodyTopY - 0.1
+  const keepUnder = Boolean(opts.keepContentUnderMasks)
 
-  if (wholeMasked) {
+  if (wholeMasked && !keepUnder) {
     primitives.push({
       kind: 'mask',
       id: nextId('mask'),
@@ -811,6 +817,7 @@ function renderAcademicCard(
       h: Math.max(0.45, remainH),
       radius: 0.06,
       label: '课堂挖空 · 点击揭示要点',
+      layer: 0,
     })
     return
   }
@@ -820,21 +827,8 @@ function renderAcademicCard(
     const formulaFs = 9.5 * scale
     const fLines = wrapText(normalizeAcademicText(node.formula), innerW - 0.18, formulaFs)
     const fh = Math.min(remainH * 0.42, fLines.length * lineHeightIn(formulaFs, 1.25) + 0.1)
-    if (isSlotMasked(node, 'formula', opts)) {
-      primitives.push({
-        kind: 'mask',
-        id: nextId('mask_formula'),
-        nodeId: node.id,
-        maskKey: `${node.id}::formula`,
-        fieldKey: `node.${node.id}.formula`,
-        x: innerX,
-        y: curY,
-        w: innerW,
-        h: Math.max(0.28, fh),
-        radius: 0.05,
-        label: '公式挖空 · 点击揭示',
-      })
-    } else {
+    const formulaMasked = !wholeMasked && isSlotMasked(node, 'formula', opts)
+    if (!formulaMasked || keepUnder) {
       primitives.push({
         kind: 'rect',
         id: nextId('formula_bg'),
@@ -867,6 +861,22 @@ function renderAcademicCard(
         maxLines: 2,
       })
     }
+    if (formulaMasked) {
+      primitives.push({
+        kind: 'mask',
+        id: nextId('mask_formula'),
+        nodeId: node.id,
+        maskKey: `${node.id}::formula`,
+        fieldKey: `node.${node.id}.formula`,
+        x: innerX,
+        y: curY,
+        w: innerW,
+        h: Math.max(0.28, fh),
+        radius: 0.05,
+        label: '公式挖空 · 点击消失',
+        layer: 0,
+      })
+    }
     curY += fh + 0.07
   }
 
@@ -892,11 +902,13 @@ function renderAcademicCard(
   // 分点要点列表（支持单条要点精确挖空 'point.0' / 'point.1'...）
   const bodyFs = 10 * scale
   const bottomLimit = box.y + box.h - 0.08
+  const pointLayerBase = node.formula ? 1 : 0
   node.points.forEach((pt, pIdx) => {
     const avail = bottomLimit - curY
     if (avail < lineHeightIn(bodyFs, 1.2)) return
     const maxLines = Math.max(1, Math.floor(avail / lineHeightIn(bodyFs, 1.32)))
     const slot = `point.${pIdx}`
+    const ptMasked = !wholeMasked && isSlotMasked(node, slot, opts)
     // 极简几何圆点
     primitives.push({
       kind: 'circle',
@@ -907,25 +919,9 @@ function renderAcademicCard(
       r: 0.028,
       fill: emp.bar,
     })
-    if (isSlotMasked(node, slot, opts)) {
-      const estLines = Math.min(maxLines, wrapText(normalizeAcademicText(pt), innerW - 0.13, bodyFs).length)
-      const mh = Math.max(0.24, estLines * lineHeightIn(bodyFs, 1.3) + 0.04)
-      primitives.push({
-        kind: 'mask',
-        id: nextId('mask_pt'),
-        nodeId: node.id,
-        maskKey: `${node.id}::${slot}`,
-        fieldKey: `node.${node.id}.point.${pIdx}`,
-        x: innerX + 0.13,
-        y: curY - 0.01,
-        w: innerW - 0.13,
-        h: Math.min(avail, mh),
-        radius: 0.04,
-        label: `要点 ${pIdx + 1} 挖空 · 点击揭示`,
-      })
-      curY += Math.min(avail, mh) + 0.045
-    } else {
-      const ph = addText(primitives, {
+    let stepH = 0
+    if (!ptMasked || keepUnder) {
+      stepH = addText(primitives, {
         x: innerX + 0.13,
         y: curY,
         w: innerW - 0.13,
@@ -937,9 +933,47 @@ function renderAcademicCard(
         fieldKey: `node.${node.id}.point.${pIdx}`,
         maxLines,
       })
-      curY += ph + 0.045
+    }
+    if (ptMasked) {
+      const estLines = Math.min(maxLines, wrapText(normalizeAcademicText(pt), innerW - 0.13, bodyFs).length)
+      const mh = keepUnder
+        ? Math.min(avail + 0.02, Math.max(0.24, stepH + 0.02))
+        : Math.min(avail, Math.max(0.24, estLines * lineHeightIn(bodyFs, 1.3) + 0.04))
+      primitives.push({
+        kind: 'mask',
+        id: nextId('mask_pt'),
+        nodeId: node.id,
+        maskKey: `${node.id}::${slot}`,
+        fieldKey: `node.${node.id}.point.${pIdx}`,
+        x: innerX + 0.12,
+        y: curY - 0.015,
+        w: innerW - 0.12,
+        h: mh,
+        radius: 0.04,
+        label: `要点 ${pIdx + 1} · 点击消失`,
+        layer: pointLayerBase + pIdx,
+      })
+      curY += (keepUnder ? stepH : mh) + 0.045
+    } else {
+      curY += stepH + 0.045
     }
   })
+
+  if (wholeMasked && keepUnder) {
+    primitives.push({
+      kind: 'mask',
+      id: nextId('mask'),
+      nodeId: node.id,
+      maskKey: `${node.id}::all`,
+      x: innerX - 0.02,
+      y: bodyTopY - 0.02,
+      w: innerW + 0.04,
+      h: Math.max(0.45, remainH + 0.04),
+      radius: 0.06,
+      label: '课堂挖空 · 点击消失',
+      layer: 0,
+    })
+  }
 }
 
 /** 估算一张卡片在给定宽度与缩放下的理想内容高度 */
@@ -1916,21 +1950,8 @@ function layoutCompareMatrix(
 
       const cellSlot = `point.${cellPointIdx}`
       const cellMasked = isSlotMasked(node, cellSlot, opts, true)
-      if (cellMasked) {
-        primitives.push({
-          kind: 'mask',
-          id: nextId('mtx_mask'),
-          nodeId: node.id,
-          maskKey: `${node.id}::${cellSlot}`,
-          fieldKey: cellFieldKey,
-          x: cx + 0.08,
-          y: cellY + 0.1,
-          w: colW - 0.16,
-          h: Math.max(0.32, rowH - 0.22),
-          radius: 0.04,
-          label: '点击揭示',
-        })
-      } else {
+      const keepUnder = Boolean(opts.keepContentUnderMasks)
+      if (!cellMasked || keepUnder) {
         addText(primitives, {
           x: cx + 0.14,
           y: cellY + 0.08,
@@ -1944,6 +1965,22 @@ function layoutCompareMatrix(
           nodeId: node.id,
           fieldKey: cellFieldKey,
           maxLines: Math.max(2, Math.floor((rowH - 0.18) / lineHeightIn(10 * scale, 1.3))),
+        })
+      }
+      if (cellMasked) {
+        primitives.push({
+          kind: 'mask',
+          id: nextId('mtx_mask'),
+          nodeId: node.id,
+          maskKey: `${node.id}::${cellSlot}`,
+          fieldKey: cellFieldKey,
+          x: cx + 0.05,
+          y: cellY + 0.05,
+          w: colW - 0.1,
+          h: Math.max(0.32, rowH - 0.12),
+          radius: 0.04,
+          label: '点击消失',
+          layer: rIdx,
         })
       }
     })
@@ -2782,6 +2819,41 @@ function layoutReasoningTree(
         })
       }
 
+      const keepUnder = Boolean(opts.keepContentUnderMasks)
+      if (!isMaskedBox || keepUnder) {
+        primitives.push({
+          kind: 'rect',
+          id: nextId('rt_box'),
+          nodeId: node.id,
+          fieldKey,
+          x: cx,
+          y,
+          w: colW,
+          h: boxH,
+          radius: 0.1,
+          fill: style.fill,
+          stroke: style.stroke,
+          strokeWidth: style.strokeWidth,
+        })
+
+        addText(primitives, {
+          x: cx + 0.14,
+          y: y + 0.04,
+          w: colW - 0.28,
+          h: boxH - 0.08,
+          text,
+          fontSize: style.fontSize,
+          bold: style.bold,
+          color: style.color,
+          align: 'center',
+          valign: 'middle',
+          lineSpacing: 1.24,
+          nodeId: node.id,
+          fieldKey,
+          maxLines: 2,
+        })
+      }
+
       if (isMaskedBox) {
         primitives.push({
           kind: 'mask',
@@ -2794,42 +2866,10 @@ function layoutReasoningTree(
           w: colW,
           h: boxH,
           radius: 0.1,
-          label: '课堂提问 · 点击揭示',
+          label: '课堂提问 · 点击消失',
+          layer: Math.max(0, stepIdx - 1),
         })
-        return
       }
-
-      primitives.push({
-        kind: 'rect',
-        id: nextId('rt_box'),
-        nodeId: node.id,
-        fieldKey,
-        x: cx,
-        y,
-        w: colW,
-        h: boxH,
-        radius: 0.1,
-        fill: style.fill,
-        stroke: style.stroke,
-        strokeWidth: style.strokeWidth,
-      })
-
-      addText(primitives, {
-        x: cx + 0.14,
-        y: y + 0.04,
-        w: colW - 0.28,
-        h: boxH - 0.08,
-        text,
-        fontSize: style.fontSize,
-        bold: style.bold,
-        color: style.color,
-        align: 'center',
-        valign: 'middle',
-        lineSpacing: 1.24,
-        nodeId: node.id,
-        fieldKey,
-        maxLines: 2,
-      })
     }
 
     // 1. 分支假设头（浅语义底 + 语义边框 + 语义粗字）
@@ -3115,7 +3155,8 @@ function layoutXmindRight(
     })
 
     const wholeMasked = isWholeCardMasked(node, opts)
-    if (wholeMasked) {
+    const keepUnder = Boolean(opts.keepContentUnderMasks)
+    if (wholeMasked && !keepUnder) {
       addSafeLine(primitives, {
         prefix: 'xr_mask_line',
         x1: bBus2X,
@@ -3136,7 +3177,8 @@ function layoutXmindRight(
         w: leafW,
         h: bh,
         radius: 0.08,
-        label: '课堂挖空 · 点击揭示右侧逻辑分支',
+        label: '课堂挖空 · 点击消失',
+        layer: 0,
       })
     } else {
       const firstLeafMidY = bTopY + leafH / 2
@@ -3166,7 +3208,41 @@ function layoutXmindRight(
           strokeWidth: 1.15,
         })
 
-        if (isSlotMasked(node, leaf.slot, opts)) {
+        const leafMasked = !wholeMasked && isSlotMasked(node, leaf.slot, opts)
+        if (!leafMasked || keepUnder) {
+          primitives.push({
+            kind: 'rect',
+            id: nextId('xr_leaf_box'),
+            nodeId: node.id,
+            fieldKey: leaf.fieldKey,
+            x: bLeafX,
+            y: ly,
+            w: leafW,
+            h: leafH,
+            radius: 0.06,
+            fill: leaf.isFinal ? pal.finalBg : leaf.isFormula ? theme.surfaceAlt : theme.surface,
+            stroke: leaf.isFinal ? undefined : theme.border,
+            strokeWidth: leaf.isFinal ? 0 : 0.75,
+          })
+          addText(primitives, {
+            x: bLeafX + 0.14,
+            y: ly + 0.02,
+            w: leafW - 0.28,
+            h: leafH - 0.04,
+            text: leaf.text,
+            fontSize: (leaf.isFinal ? 10.5 : 9.8) * scale,
+            bold: Boolean(leaf.isFinal || leaf.isFormula),
+            mono: Boolean(leaf.isFormula),
+            color: leaf.isFinal ? pal.finalText : theme.textSecondary,
+            valign: 'middle',
+            lineSpacing: 1.2,
+            nodeId: node.id,
+            fieldKey: leaf.fieldKey,
+            maxLines: leafH >= 0.44 ? 2 : 1,
+          })
+        }
+
+        if (leafMasked) {
           primitives.push({
             kind: 'mask',
             id: nextId('xr_leaf_mask'),
@@ -3178,42 +3254,27 @@ function layoutXmindRight(
             w: leafW,
             h: leafH,
             radius: 0.06,
-            label: '点击揭示此条内容',
+            label: '点击消失',
+            layer: lIdx,
           })
-          return
         }
-
-        primitives.push({
-          kind: 'rect',
-          id: nextId('xr_leaf_box'),
-          nodeId: node.id,
-          fieldKey: leaf.fieldKey,
-          x: bLeafX,
-          y: ly,
-          w: leafW,
-          h: leafH,
-          radius: 0.06,
-          fill: leaf.isFinal ? pal.finalBg : leaf.isFormula ? theme.surfaceAlt : theme.surface,
-          stroke: leaf.isFinal ? undefined : theme.border,
-          strokeWidth: leaf.isFinal ? 0 : 0.75,
-        })
-        addText(primitives, {
-          x: bLeafX + 0.14,
-          y: ly + 0.02,
-          w: leafW - 0.28,
-          h: leafH - 0.04,
-          text: leaf.text,
-          fontSize: (leaf.isFinal ? 10.5 : 9.8) * scale,
-          bold: Boolean(leaf.isFinal || leaf.isFormula),
-          mono: Boolean(leaf.isFormula),
-          color: leaf.isFinal ? pal.finalText : theme.textSecondary,
-          valign: 'middle',
-          lineSpacing: 1.2,
-          nodeId: node.id,
-          fieldKey: leaf.fieldKey,
-          maxLines: leafH >= 0.44 ? 2 : 1,
-        })
       })
+
+      if (wholeMasked && keepUnder) {
+        primitives.push({
+          kind: 'mask',
+          id: nextId('xr_mask'),
+          nodeId: node.id,
+          maskKey: `${node.id}::all`,
+          x: bLeafX - 0.02,
+          y: bTopY - 0.02,
+          w: leafW + 0.04,
+          h: bh + 0.04,
+          radius: 0.08,
+          label: '课堂挖空 · 点击消失',
+          layer: 0,
+        })
+      }
     }
   }
 
@@ -3292,15 +3353,19 @@ function layoutXmindOrg(
     }
 
     const wholeMasked = isWholeCardMasked(node, opts)
+    const keepUnder = Boolean(opts.keepContentUnderMasks)
     const itemH =
       children.length > 0
         ? Math.min(0.95, (childrenAvailH - cGap * (children.length - 1)) / children.length)
         : 0
-    const colFullH = wholeMasked
-      ? headH + childrenGapTop + Math.min(2.2, childrenAvailH)
-      : children.length > 0
-        ? headH + childrenGapTop + children.length * itemH + (children.length - 1) * cGap
-        : headH
+    const childrenSpanH =
+      children.length > 0 ? children.length * itemH + (children.length - 1) * cGap : 0
+    const colFullH =
+      wholeMasked && !keepUnder
+        ? headH + childrenGapTop + Math.min(2.2, childrenAvailH)
+        : children.length > 0
+          ? headH + childrenGapTop + childrenSpanH
+          : headH
 
     const baseCx = MARGIN_X + idx * (colW + colGap)
     const pos = clampBoxOffset(baseCx, baseHeadY, colW, colFullH, node, {
@@ -3429,7 +3494,8 @@ function layoutXmindOrg(
     const itemX = trunkX + 0.2
     const itemW = colW - 0.36
 
-    if (wholeMasked) {
+    const keepUnder = Boolean(opts.keepContentUnderMasks)
+    if (wholeMasked && !keepUnder) {
       addSafeLine(primitives, {
         prefix: 'org_m_stem',
         x1: trunkX,
@@ -3450,7 +3516,8 @@ function layoutXmindOrg(
         w: itemW,
         h: Math.min(2.2, childrenAvailH),
         radius: 0.08,
-        label: '点击揭示树形要点',
+        label: '点击消失',
+        layer: 0,
       })
       continue
     }
@@ -3484,7 +3551,42 @@ function layoutXmindOrg(
         strokeWidth: 1.25,
       })
 
-      if (isSlotMasked(node, child.slot, opts)) {
+      const childMasked = !wholeMasked && isSlotMasked(node, child.slot, opts)
+      if (!childMasked || keepUnder) {
+        primitives.push({
+          kind: 'rect',
+          id: nextId('org_child'),
+          nodeId: node.id,
+          fieldKey: child.fieldKey,
+          x: itemX,
+          y: iy,
+          w: itemW,
+          h: itemH,
+          radius: 0.07,
+          fill: child.isFinal ? pal.finalBg : child.isFormula ? theme.surfaceAlt : theme.surface,
+          stroke: child.isFinal ? undefined : theme.border,
+          strokeWidth: child.isFinal ? 0 : 0.8,
+        })
+        addText(primitives, {
+          x: itemX + 0.1,
+          y: iy + 0.04,
+          w: itemW - 0.2,
+          h: itemH - 0.08,
+          text: child.text,
+          fontSize: (child.isFinal ? 10.2 : 9.6) * scale,
+          bold: Boolean(child.isFinal || child.isFormula),
+          mono: Boolean(child.isFormula),
+          color: child.isFinal ? pal.finalText : theme.textSecondary,
+          align: child.isFinal ? 'center' : 'left',
+          valign: 'middle',
+          lineSpacing: 1.26,
+          nodeId: node.id,
+          fieldKey: child.fieldKey,
+          maxLines: Math.max(1, Math.floor((itemH - 0.08) / lineHeightIn(9.8 * scale, 1.26))),
+        })
+      }
+
+      if (childMasked) {
         primitives.push({
           kind: 'mask',
           id: nextId('org_child_mask'),
@@ -3496,43 +3598,28 @@ function layoutXmindOrg(
           w: itemW,
           h: itemH,
           radius: 0.07,
-          label: '点击揭示',
+          label: '点击消失',
+          layer: cIdx,
         })
-        return
       }
-
-      primitives.push({
-        kind: 'rect',
-        id: nextId('org_child'),
-        nodeId: node.id,
-        fieldKey: child.fieldKey,
-        x: itemX,
-        y: iy,
-        w: itemW,
-        h: itemH,
-        radius: 0.07,
-        fill: child.isFinal ? pal.finalBg : child.isFormula ? theme.surfaceAlt : theme.surface,
-        stroke: child.isFinal ? undefined : theme.border,
-        strokeWidth: child.isFinal ? 0 : 0.8,
-      })
-      addText(primitives, {
-        x: itemX + 0.1,
-        y: iy + 0.04,
-        w: itemW - 0.2,
-        h: itemH - 0.08,
-        text: child.text,
-        fontSize: (child.isFinal ? 10.2 : 9.6) * scale,
-        bold: Boolean(child.isFinal || child.isFormula),
-        mono: Boolean(child.isFormula),
-        color: child.isFinal ? pal.finalText : theme.textSecondary,
-        align: child.isFinal ? 'center' : 'left',
-        valign: 'middle',
-        lineSpacing: 1.26,
-        nodeId: node.id,
-        fieldKey: child.fieldKey,
-        maxLines: Math.max(1, Math.floor((itemH - 0.08) / lineHeightIn(9.8 * scale, 1.26))),
-      })
     })
+
+    if (wholeMasked && keepUnder) {
+      const totalSpan = children.length * itemH + (children.length - 1) * cGap
+      primitives.push({
+        kind: 'mask',
+        id: nextId('org_mask'),
+        nodeId: node.id,
+        maskKey: `${node.id}::all`,
+        x: itemX - 0.02,
+        y: childrenTopY - 0.02,
+        w: itemW + 0.04,
+        h: Math.min(childrenAvailH, totalSpan) + 0.04,
+        radius: 0.08,
+        label: '课堂挖空 · 点击消失',
+        layer: 0,
+      })
+    }
   }
 
   return scale
@@ -3776,6 +3863,36 @@ export function buildVectorScene(
     case 'board_layout':
       finalScale = layoutBoardStructure(primitives, hitboxes, handles, diagram, theme, opts, baseScale)
       break
+  }
+
+  // 统一把所有挖空遮罩提升至顶层，并按揭示模式（按分支逐一 / 按层级推进）分配连续 1..N 序号
+  const nonMaskPrimitives: VectorPrimitive[] = []
+  const maskPrimitives: Array<Extract<VectorPrimitive, { kind: 'mask' }>> = []
+  for (const p of primitives) {
+    if (p.kind === 'mask') maskPrimitives.push(p)
+    else nonMaskPrimitives.push(p)
+  }
+  if (maskPrimitives.length > 0) {
+    if (opts.maskRevealOrder === 'layer_first') {
+      const indexed = maskPrimitives.map((m, idx) => ({ m, idx }))
+      indexed.sort((a, b) => {
+        const la = a.m.layer ?? 0
+        const lb = b.m.layer ?? 0
+        if (la !== lb) return la - lb
+        const ya = Math.round(a.m.y * 2)
+        const yb = Math.round(b.m.y * 2)
+        if (ya !== yb) return ya - yb
+        if (Math.abs(a.m.x - b.m.x) > 0.05) return a.m.x - b.m.x
+        return a.idx - b.idx
+      })
+      maskPrimitives.length = 0
+      for (const item of indexed) maskPrimitives.push(item.m)
+    }
+    maskPrimitives.forEach((m, idx) => {
+      m.order = idx + 1
+    })
+    primitives.length = 0
+    primitives.push(...nonMaskPrimitives, ...maskPrimitives)
   }
 
   // 边界自检（涵盖矩形、文本、遮罩、连线与圆点，确保 0 越界）

@@ -7,6 +7,7 @@ import {
   SLIDE_W,
   type DiagramLayoutType,
   type LessonPrepPackage,
+  type MaskRevealOrder,
   type ThemeId,
   type VectorScene,
 } from '../types/lesson'
@@ -14,7 +15,12 @@ import {
 const CN_FONT = 'Microsoft YaHei'
 const MONO_FONT = 'Consolas'
 
-export type PptxExportMode = 'dual_board' | 'single_board' | 'full_pack' | 'mono_worksheet'
+export type PptxExportMode =
+  | 'animated_board'
+  | 'dual_board'
+  | 'single_board'
+  | 'full_pack'
+  | 'mono_worksheet'
 
 export interface PptxExportOptions {
   mode: PptxExportMode
@@ -22,16 +28,30 @@ export interface PptxExportOptions {
   themeId: ThemeId
   fontScale?: number
   treeDirection?: 'top_down' | 'left_right'
-  /** 单页模式是否包含当前挖空遮罩 */
+  /** 单页模式是否包含当前挖空遮罩（并自动绑定单击逐层消失动画） */
   includeMasksInSingle?: boolean
+  /** 全图逐层遮挡模式：把所有要点/公式/结论逐条编号遮挡，点一下消失一个 */
+  maskAllLayers?: boolean
+  /** 逐层消失顺序：按分支逐个 vs 按层级推进 */
+  maskRevealOrder?: MaskRevealOrder
 }
 
 function hex(color: string): string {
   return color.replace(/^#/, '').toUpperCase()
 }
 
+function formatStepCircle(n: number): string {
+  const circles = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
+  return n >= 1 && n <= circles.length ? circles[n - 1] : `(${n})`
+}
+
 /** 将一个确定性 VectorScene 渲染到指定幻灯片（100% 原生 DrawingML，0 位图） */
-function renderSceneToSlide(pptx: PptxGenJS, slide: PptxGenJS.Slide, scene: VectorScene): void {
+function renderSceneToSlide(
+  pptx: PptxGenJS,
+  slide: PptxGenJS.Slide,
+  scene: VectorScene,
+  animateMasks = false,
+): void {
   const theme = ACADEMIC_THEMES[scene.themeId]
   slide.background = { color: hex(scene.background) }
 
@@ -112,29 +132,29 @@ function renderSceneToSlide(pptx: PptxGenJS, slide: PptxGenJS.Slide, scene: Vect
     }
 
     if (prim.kind === 'mask') {
-      // 独立顶层挖空遮罩：可直接在 PPT 中选中拖动或删除，绝不与卡片锁死
-      slide.addShape(pptx.ShapeType.roundRect, {
+      // 单一原生 <p:sp> 圆角矩形+居中文字：编辑态一次选中移动/删除，放映态一次点击整块平滑淡出消失
+      const stepNo = prim.order ?? 1
+      const stepTag = prim.order !== undefined ? `${formatStepCircle(stepNo)} ` : ''
+      const maskText = prim.w < 1.35 ? `${stepTag}点击消失` : `${stepTag}${prim.label}`
+      const objectName = `${animateMasks ? 'ChalkGrid_AnimMask_' : 'ChalkGrid_StaticMask_'}${String(stepNo).padStart(2, '0')}`
+      slide.addText(maskText, {
+        shape: pptx.ShapeType.roundRect,
         x: prim.x,
         y: prim.y,
         w: prim.w,
         h: prim.h,
         rectRadius: Math.min(prim.radius ?? 0.06, Math.min(prim.w, prim.h) / 2),
         fill: { color: hex(theme.maskBg) },
-        line: { color: hex(theme.maskBorder), pt: 1.25, dashType: 'dash' },
-      })
-      slide.addText(prim.label, {
-        x: prim.x + 0.04,
-        y: prim.y + 0.04,
-        w: Math.max(0.2, prim.w - 0.08),
-        h: Math.max(0.2, prim.h - 0.08),
+        line: { color: hex(theme.maskBorder), width: 1.25, dashType: 'dash' },
         fontFace: CN_FONT,
-        fontSize: 9.5,
+        fontSize: prim.h < 0.34 ? 8.5 : 9.5,
         bold: true,
         color: hex(theme.maskText),
         align: 'center',
         valign: 'middle',
         margin: 0,
         wrap: true,
+        objectName,
       })
       continue
     }
@@ -688,10 +708,75 @@ function addHookAndQuizSlide(
 }
 
 /**
+ * 构造符合 ECMA-376 PresentationML 标准的 <p:timing> 动画树：
+ * 每按一次翻页笔/鼠标左键（clickEffect），按 ①→②→③ 顺序令对应遮挡层播放原生「退出·淡出（250ms）」并隐藏，
+ * 同时完整支持按 ← / Backspace 退回上一层遮挡（PowerPoint Win/Mac 与 WPS 均原生兼容）。
+ */
+function buildClickDisappearTimingXml(spids: string[]): string {
+  let cTnId = 2
+  const nextCTn = () => {
+    cTnId += 1
+    return cTnId
+  }
+
+  const clickPars = spids
+    .map((spid) => {
+      const idOuter = nextCTn()
+      const idMid = nextCTn()
+      const idClick = nextCTn()
+      const idFade = nextCTn()
+      const idSet = nextCTn()
+      return [
+        `<p:par><p:cTn id="${idOuter}" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst>`,
+        `<p:par><p:cTn id="${idMid}" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>`,
+        `<p:par><p:cTn id="${idClick}" presetID="10" presetClass="exit" presetSubtype="0" fill="hold" grpId="0" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>`,
+        `<p:animEffect transition="out" filter="fade"><p:cBhvr><p:cTn id="${idFade}" dur="250"/><p:tgtEl><p:spTgt spid="${spid}"/></p:tgtEl></p:cBhvr></p:animEffect>`,
+        `<p:set><p:cBhvr><p:cTn id="${idSet}" dur="1" fill="hold"><p:stCondLst><p:cond delay="249"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="${spid}"/></p:tgtEl><p:attrNameLst><p:attrName>style.visibility</p:attrName></p:attrNameLst></p:cBhvr><p:to><p:strVal val="hidden"/></p:to></p:set>`,
+        `</p:childTnLst></p:cTn></p:par>`,
+        `</p:childTnLst></p:cTn></p:par>`,
+        `</p:childTnLst></p:cTn></p:par>`,
+      ].join('')
+    })
+    .join('')
+
+  const bldItems = spids.map((spid) => `<p:bldP spid="${spid}" grpId="0"/>`).join('')
+
+  return [
+    `<p:timing>`,
+    `<p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>`,
+    `<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst>${clickPars}</p:childTnLst></p:cTn>`,
+    `<p:prevCondLst><p:cond evt="onPrev" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:prevCondLst>`,
+    `<p:nextCondLst><p:cond evt="onNext" delay="0"><p:tgtEl><p:sldTgt/></p:tgtEl></p:cond></p:nextCondLst>`,
+    `</p:seq>`,
+    `</p:childTnLst></p:cTn></p:par></p:tnLst>`,
+    `<p:bldLst>${bldItems}</p:bldLst>`,
+    `</p:timing>`,
+  ].join('')
+}
+
+/** 从 slide*.xml 提取带动画标记的遮挡形状 spid（严格按 01, 02, 03... 顺序） */
+function extractAnimatedMaskSpids(slideXml: string): string[] {
+  const found: Array<{ order: number; spid: string }> = []
+  const tagRe = /<p:cNvPr\b[^>]*>/g
+  let m: RegExpExecArray | null
+  while ((m = tagRe.exec(slideXml)) !== null) {
+    const tag = m[0]
+    const nameMatch = tag.match(/\bname="ChalkGrid_AnimMask_(\d+)"/)
+    if (!nameMatch) continue
+    const idMatch = tag.match(/\bid="(\d+)"/)
+    if (!idMatch) continue
+    found.push({ order: Number(nameMatch[1]), spid: idMatch[1] })
+  }
+  found.sort((a, b) => a.order - b.order)
+  return found.map((item) => item.spid)
+}
+
+/**
  * R2 实证驱动的 OOXML 后处理修复层：
  * 1. 修复 theme1.xml 的东亚字体（<a:ea typeface=""/> 与 Hans "等线" 硬编码）-> Microsoft YaHei
  * 2. 修复所有 slide*.xml 中的 lang="en-US" -> lang="zh-CN" 并补充 <a:ea typeface="Microsoft YaHei"/>
  * 3. 为 <a:tailEnd type="triangle"/> 显式补全 w="med" len="med" 保证 WPS / Mac / Win 箭头尺寸一致
+ * 4. 为带 ChalkGrid_AnimMask_* 标记的遮挡层自动注入原生「单击逐层淡出消失」<p:timing> 动画树
  */
 export async function patchPptxOoxml(rawData: ArrayBuffer | Uint8Array): Promise<Uint8Array> {
   const zip = await JSZip.loadAsync(rawData)
@@ -708,7 +793,7 @@ export async function patchPptxOoxml(rawData: ArrayBuffer | Uint8Array): Promise
     zip.file('ppt/theme/theme1.xml', themeXml)
   }
 
-  // 2. 修复每一张 slide*.xml
+  // 2. 修复每一张 slide*.xml 并注入逐层消失动画
   const slidePaths = Object.keys(zip.files).filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p))
   for (const path of slidePaths) {
     const file = zip.file(path)
@@ -736,6 +821,13 @@ export async function patchPptxOoxml(rawData: ArrayBuffer | Uint8Array): Promise
     // 兜底防御：清除任何可能残留的 pptxgenjs innerShdw 畸形闭合
     xml = xml.replace(/<a:innerShdw[\s\S]*?<\/a:outerShdw>/g, '')
 
+    // 注入原生 PowerPoint / WPS 单击逐层消失动画（<p:timing> 严格位于 </p:sld> 之前）
+    const animSpids = extractAnimatedMaskSpids(xml)
+    if (animSpids.length > 0 && !xml.includes('<p:timing')) {
+      const timingXml = buildClickDisappearTimingXml(animSpids)
+      xml = xml.replace('</p:sld>', `${timingXml}</p:sld>`)
+    }
+
     zip.file(path, xml)
   }
 
@@ -758,25 +850,34 @@ export async function generatePatchedPptxBytes(
   const theme = ACADEMIC_THEMES[effectiveThemeId]
   const scenes: VectorScene[] = []
 
-  // 若用户未手动标记任何整卡或精确局部挖空，双页/学案模式下智能自动遮罩关键/警示或后半节点
+  // 若用户未手动标记任何整卡或精确局部挖空：
+  // - 逐层动画单页模式默认自动开启「全图逐层遮挡」，确保每一条推理/要点都能点一下消失一个；
+  // - 其余模式智能遮罩关键/警示或后半节点。
   const hasExplicitMask = pkg.diagram.nodes.some(
     (n) => n.masked || (n.maskedFields && n.maskedFields.length > 0),
   )
-  const diagramForMask = hasExplicitMask
-    ? pkg.diagram
-    : {
-        ...pkg.diagram,
-        nodes: pkg.diagram.nodes.map((n, i) => ({
-          ...n,
-          masked: n.emphasis === 'warning' || n.emphasis === 'key' || i >= Math.ceil(pkg.diagram.nodes.length / 2),
-        })),
-      }
+  const useAllLayers = Boolean(
+    opts.maskAllLayers || (opts.mode === 'animated_board' && !hasExplicitMask),
+  )
+  const diagramForMask =
+    useAllLayers || hasExplicitMask
+      ? pkg.diagram
+      : {
+          ...pkg.diagram,
+          nodes: pkg.diagram.nodes.map((n, i) => ({
+            ...n,
+            masked: n.emphasis === 'warning' || n.emphasis === 'key' || i >= Math.ceil(pkg.diagram.nodes.length / 2),
+          })),
+        }
 
-  const buildBoardScene = (maskMode: boolean) => {
+  const buildBoardScene = (maskMode: boolean, keepContentUnderMasks = false) => {
     const sc = buildVectorScene(maskMode ? diagramForMask : pkg.diagram, pkg.meta, {
       layout: opts.layout,
       themeId: effectiveThemeId,
       maskMode,
+      keepContentUnderMasks: maskMode && keepContentUnderMasks,
+      maskAllLayers: maskMode && useAllLayers,
+      maskRevealOrder: opts.maskRevealOrder ?? 'branch_first',
       fontScale: opts.fontScale ?? 1.0,
       treeDirection: opts.treeDirection ?? 'top_down',
     })
@@ -787,25 +888,43 @@ export async function generatePatchedPptxBytes(
   let slideCount = 0
   let suffix = '双页互动板书'
 
-  if (opts.mode === 'single_board') {
+  if (opts.mode === 'animated_board') {
+    suffix = '逐层动画揭晓板书'
+    const slide = pptx.addSlide()
+    const animScene = buildBoardScene(true, true)
+    const maskCount = animScene.primitives.filter((p) => p.kind === 'mask').length
+    renderSceneToSlide(pptx, slide, animScene, true)
+    slide.addNotes(
+      `【逐层动画揭晓板书 · 共 ${maskCount} 层】\n` +
+        '放映时每点击一次鼠标左键或按一次翻页笔，编号遮挡层 ①→②→③… 会逐个淡出消失，直接露出下方原生可编辑答案；按 ← 键可退回上一层遮挡。\n' +
+        '编辑状态下也可直接拖动/删除任意遮挡层或修改下方文字。',
+    )
+    slideCount = 1
+  } else if (opts.mode === 'single_board') {
     suffix = '单页矢量板书'
     const slide = pptx.addSlide()
-    renderSceneToSlide(pptx, slide, buildBoardScene(Boolean(opts.includeMasksInSingle)))
+    const withMasks = Boolean(opts.includeMasksInSingle)
+    renderSceneToSlide(pptx, slide, buildBoardScene(withMasks, withMasks), withMasks)
     slideCount = 1
   } else if (opts.mode === 'dual_board') {
     suffix = '双页互动板书'
     const s1 = pptx.addSlide()
-    renderSceneToSlide(pptx, s1, buildBoardScene(true))
-    s1.addNotes('【第 1 页 · 课堂挖空提问版】虚线挖空框为独立顶层原生形状，也可直接删除或翻至下一页揭晓完整板书。')
+    const sc1 = buildBoardScene(true, true)
+    const maskCount = sc1.primitives.filter((p) => p.kind === 'mask').length
+    renderSceneToSlide(pptx, s1, sc1, true)
+    s1.addNotes(
+      `【第 1 页 · 逐层点击消失板书（共 ${maskCount} 层）】放映时点击一下消失一个遮挡层露出答案；下方内容与遮挡层均为独立原生形状，可直接修改。`,
+    )
 
     const s2 = pptx.addSlide()
-    renderSceneToSlide(pptx, s2, buildBoardScene(false))
-    s2.addNotes('【第 2 页 · 完整揭晓版】所有卡片、连接线、公式与文字均为原生可编辑矢量对象。')
+    renderSceneToSlide(pptx, s2, buildBoardScene(false, false), false)
+    s2.addNotes('【第 2 页 · 完整无遮挡备份版】所有卡片、连接线、公式与文字均为原生可编辑矢量对象。')
     slideCount = 2
   } else if (opts.mode === 'mono_worksheet') {
     suffix = '黑白导学案'
     const s1 = pptx.addSlide()
-    renderSceneToSlide(pptx, s1, buildBoardScene(true))
+    // 导学案供打印：keepContentUnderMasks=false，不透出底层答案且无动画
+    renderSceneToSlide(pptx, s1, buildBoardScene(true, false), false)
     slideCount = 1
     if (pkg.quizItems.length > 0) {
       addHookAndQuizSlide(pptx, pkg, theme, true)
@@ -817,11 +936,13 @@ export async function generatePatchedPptxBytes(
     slideCount += 1
 
     const sMask = pptx.addSlide()
-    renderSceneToSlide(pptx, sMask, buildBoardScene(true))
+    const scMask = buildBoardScene(true, true)
+    renderSceneToSlide(pptx, sMask, scMask, true)
+    sMask.addNotes('【逐层点击消失提问页】放映时每点一下按 ①→②→③ 顺序消失一层遮挡并揭示答案。')
     slideCount += 1
 
     const sFull = pptx.addSlide()
-    renderSceneToSlide(pptx, sFull, buildBoardScene(false))
+    renderSceneToSlide(pptx, sFull, buildBoardScene(false, false), false)
     slideCount += 1
 
     if (pkg.misconceptions.length > 0) {

@@ -87,6 +87,40 @@ async function verifyPptxBytes(
     assert(!/<a:tailEnd type="triangle"\s*\/>/.test(xml), `${filename} ${sp}: 缺少箭头尺寸属性`)
     assert(!xml.includes('NaN'), `${filename} ${sp}: 检测到异常 NaN 坐标`)
     assert(!xml.includes('hdl_'), `${filename} ${sp}: 连接触点 UI 泄漏到 PPTX`)
+    // 检验：若存在 <p:timing>，确保 cTn id 全部唯一且目标 spid 与 ChalkGrid_AnimMask_* 一一对应
+    if (xml.includes('<p:timing>')) {
+      const timingMatch = xml.match(/<p:timing>[\s\S]*<\/p:timing>/)
+      assert(Boolean(timingMatch), `${filename} ${sp}: <p:timing> 闭合结构异常`)
+      const timingXml = timingMatch![0]
+      assert(xml.includes('</p:timing></p:sld>'), `${filename} ${sp}: <p:timing> 未位于 </p:sld> 之前`)
+      const ctnIds = Array.from(timingXml.matchAll(/<p:cTn\b[^>]*\bid="(\d+)"/g)).map((m) => m[1])
+      assert(
+        new Set(ctnIds).size === ctnIds.length && ctnIds.length > 0,
+        `${filename} ${sp}: <p:timing> 中存在重复的 cTn id`,
+      )
+      const maskSpids: Array<{ order: number; spid: string }> = []
+      for (const m of xml.matchAll(/<p:cNvPr\b[^>]*>/g)) {
+        const nm = m[0].match(/\bname="ChalkGrid_AnimMask_(\d+)"/)
+        const idm = m[0].match(/\bid="(\d+)"/)
+        if (nm && idm) maskSpids.push({ order: Number(nm[1]), spid: idm[1] })
+      }
+      maskSpids.sort((a, b) => a.order - b.order)
+      const clickTargets = Array.from(timingXml.matchAll(/<p:animEffect[^>]*>[\s\S]*?<p:spTgt spid="(\d+)"\/>/g)).map(
+        (m) => m[1],
+      )
+      assert(
+        clickTargets.length === maskSpids.length &&
+          clickTargets.every((spid, idx) => spid === maskSpids[idx].spid),
+        `${filename} ${sp}: 单击消失动画目标 spid 顺序与遮挡编号不匹配`,
+      )
+      assert(
+        timingXml.includes('presetClass="exit"') &&
+          timingXml.includes('nodeType="clickEffect"') &&
+          timingXml.includes('style.visibility') &&
+          timingXml.includes('val="hidden"'),
+        `${filename} ${sp}: 缺少标准 OOXML 单击退出淡出隐藏指令`,
+      )
+    }
     totalShapes += (xml.match(/<p:sp>/g) ?? []).length + (xml.match(/<p:cxnSp>/g) ?? []).length
   }
   assert(totalShapes > 0, `${filename}: 未检测到任何原生形状`)
@@ -437,6 +471,86 @@ async function main() {
       `✅ [内存校验] ${label} (${slideCount} 页, ${(bytes.length / 1024).toFixed(1)} KB, ${totalShapes} 原生形状) — 0 位图 & OOXML 全项通过`,
     )
   }
+
+  // 3.5 校验「逐层遮挡消失」引擎（全部 9 图型 keepContentUnderMasks + maskAllLayers + 分支/层级两种顺序）及原生 PPTX 单击退出动画
+  console.log('\n--- [3.5/4] 校验逐层遮挡挖空顺序与原生 PPTX 单击退出动画 (<p:timing>) ---')
+  for (const layout of ALL_LAYOUTS) {
+    const branchScene = buildVectorScene(allLessons[0].diagram, allLessons[0].meta, {
+      layout,
+      themeId: 'swiss_editorial',
+      maskMode: true,
+      keepContentUnderMasks: true,
+      maskAllLayers: true,
+      maskRevealOrder: 'branch_first',
+    })
+    const layerScene = buildVectorScene(allLessons[0].diagram, allLessons[0].meta, {
+      layout,
+      themeId: 'swiss_editorial',
+      maskMode: true,
+      keepContentUnderMasks: true,
+      maskAllLayers: true,
+      maskRevealOrder: 'layer_first',
+    })
+    assert(branchScene.metrics.outOfBoundsCount === 0, `逐层遮挡 ${layout} (branch_first) 越界`)
+    assert(layerScene.metrics.outOfBoundsCount === 0, `逐层遮挡 ${layout} (layer_first) 越界`)
+    const bMasks = branchScene.primitives.filter((p) => p.kind === 'mask')
+    const lMasks = layerScene.primitives.filter((p) => p.kind === 'mask')
+    assert(bMasks.length >= 2, `逐层遮挡 ${layout} 遮罩数量过少 (${bMasks.length})`)
+    assert(
+      bMasks.every((m, idx) => m.order === idx + 1) && lMasks.every((m, idx) => m.order === idx + 1),
+      `逐层遮挡 ${layout} 序号未连续编排为 1..N`,
+    )
+    // 确认遮罩严格位于所有非遮罩图元之上（Z 轴顶层），且底层答案文字完整保留
+    const firstMaskIdx = branchScene.primitives.findIndex((p) => p.kind === 'mask')
+    assert(
+      branchScene.primitives.slice(firstMaskIdx).every((p) => p.kind === 'mask'),
+      `逐层遮挡 ${layout} 存在非遮罩图元盖在遮罩上方`,
+    )
+    const underlyingTexts = branchScene.primitives.filter((p) => p.kind === 'text').map((p) => p.text).join(' ')
+    assert(
+      underlyingTexts.includes('①②全部为真') || underlyingTexts.includes('小赵排名下降'),
+      `逐层遮挡 ${layout} 未在遮罩下方保留真实答案内容`,
+    )
+  }
+
+  // 生成并深度校验「逐层点击消失板书 .pptx」(animated_board)
+  const animRes = await generatePatchedPptxBytes(allLessons[0], {
+    mode: 'animated_board',
+    layout: 'reasoning_tree',
+    themeId: 'swiss_editorial',
+    maskAllLayers: true,
+    maskRevealOrder: 'layer_first',
+  })
+  const animTotalShapes = await verifyPptxBytes(animRes.bytes, animRes.filename, 1, assert)
+  const animZip = await JSZip.loadAsync(animRes.bytes)
+  const animSlideXml = await animZip.file('ppt/slides/slide1.xml')!.async('string')
+  assert(animSlideXml.includes('<p:timing>'), 'animated_board 缺少原生 <p:timing> 单击消失动画')
+  assert(
+    animSlideXml.includes('①②全部为真') && animSlideXml.includes('小赵排名下降'),
+    'animated_board 遮挡下方未保留原生可编辑答案文字',
+  )
+  const animMaskCount = (animSlideXml.match(/name="ChalkGrid_AnimMask_\d+"/g) ?? []).length
+  assert(animMaskCount === 6, `reasoning_tree 全图逐层应生成 6 个单击动画遮挡层，实得 ${animMaskCount}`)
+  try {
+    fs.writeFileSync(path.join(outDir, animRes.filename), animRes.bytes)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EBUSY') throw err
+  }
+
+  // 确认黑白打印导学案（mono_worksheet）不注入动画
+  const wsRes = await generatePatchedPptxBytes(allLessons[0], {
+    mode: 'mono_worksheet',
+    layout: 'reasoning_tree',
+    themeId: 'mono_print',
+    maskAllLayers: true,
+  })
+  const wsZip = await JSZip.loadAsync(wsRes.bytes)
+  const wsSlideXml = await wsZip.file('ppt/slides/slide1.xml')!.async('string')
+  assert(!wsSlideXml.includes('<p:timing>'), 'mono_worksheet 打印导学案不应包含放映动画')
+
+  console.log(
+    `✅ 9 图型逐层遮挡 + ${animRes.filename} (${animMaskCount} 层原生单击淡出消失动画, ${animTotalShapes} 原生形状) + 打印导学案隔离 全部 PASS`,
+  )
 
   console.log('\n--- [4/4] 验收汇总 ---')
   if (failures > 0) {

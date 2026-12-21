@@ -3,6 +3,8 @@ import {
   BookOpenCheck,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Columns3,
   Download,
   Eye,
@@ -14,6 +16,7 @@ import {
   GitFork,
   Image as ImageIcon,
   KeyRound,
+  Layers,
   LayoutGrid,
   Loader2,
   Maximize2,
@@ -24,6 +27,7 @@ import {
   Palette,
   PanelRightClose,
   PanelRightOpen,
+  Play,
   Plus,
   Printer,
   Redo2,
@@ -59,6 +63,7 @@ import type {
   DiagramLayoutType,
   LessonDiagram,
   LessonPrepPackage,
+  MaskRevealOrder,
   MisconceptionItem,
   OpeningHook,
   ThemeId,
@@ -298,9 +303,12 @@ export function App() {
     }
   })
 
-  // 课堂挖空演练与全屏状态
+  // 课堂逐层挖空演练与全屏状态
   const [maskMode, setMaskMode] = useState<boolean>(false)
-  const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set())
+  const [maskAllLayers, setMaskAllLayers] = useState<boolean>(true)
+  const [maskRevealOrder, setMaskRevealOrder] = useState<MaskRevealOrder>('branch_first')
+  const [revealedOrder, setRevealedOrder] = useState<string[]>([])
+  const revealedIds = useMemo(() => new Set(revealedOrder), [revealedOrder])
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     lesson.diagram.nodes[0]?.id ?? null,
@@ -467,24 +475,44 @@ export function App() {
     }
   }, [lesson.diagram, liveDrag])
 
-  // 实时编译 16:9 矢量场景
+  // 实时编译 16:9 矢量场景（开启 keepContentUnderMasks，确保网页点击平滑淡出消失且 0 重排）
   const scene = useMemo(
     () =>
       buildVectorScene(effectiveDiagram, lesson.meta, {
         layout,
         themeId,
         maskMode,
-        revealedIds,
+        keepContentUnderMasks: true,
+        maskAllLayers,
+        maskRevealOrder,
         fontScale,
         treeDirection,
       }),
-    [effectiveDiagram, lesson.meta, layout, themeId, maskMode, revealedIds, fontScale, treeDirection],
+    [
+      effectiveDiagram,
+      lesson.meta,
+      layout,
+      themeId,
+      maskMode,
+      maskAllLayers,
+      maskRevealOrder,
+      fontScale,
+      treeDirection,
+    ],
   )
 
-  const activeMaskKeys = useMemo(
+  const allMaskKeys = useMemo(
     () => scene.primitives.filter((p) => p.kind === 'mask').map((p) => p.maskKey),
     [scene.primitives],
   )
+
+  const activeMaskKeys = useMemo(
+    () => allMaskKeys.filter((k) => !revealedIds.has(k)),
+    [allMaskKeys, revealedIds],
+  )
+
+  const nextMaskKey = activeMaskKeys[0] ?? null
+  const revealedCount = allMaskKeys.length - activeMaskKeys.length
 
   const hasCustomNodeOffsets = useMemo(
     () =>
@@ -509,7 +537,7 @@ export function App() {
       setSelectedNodeId(next.diagram.nodes[0]?.id ?? null)
       setInlineAnchor(null)
       setLiveDrag(null)
-      setRevealedIds(new Set())
+      setRevealedOrder([])
       resetCanvasView()
       if (message) notify(message)
     },
@@ -615,7 +643,9 @@ export function App() {
           layout,
           themeId,
           maskMode,
-          revealedIds,
+          keepContentUnderMasks: true,
+          maskAllLayers,
+          maskRevealOrder,
           fontScale,
           treeDirection,
         }
@@ -653,7 +683,7 @@ export function App() {
         }
       }, coalesce)
     },
-    [commitLesson, layout, themeId, maskMode, revealedIds, fontScale, treeDirection],
+    [commitLesson, layout, themeId, maskMode, maskAllLayers, maskRevealOrder, fontScale, treeDirection],
   )
 
   /** 拖拽连接线触点自由调节交点/折点（松手按 0.05" 微网格对齐 + 夹紧有效位移，杜绝越界空转） */
@@ -669,7 +699,9 @@ export function App() {
           layout,
           themeId,
           maskMode,
-          revealedIds,
+          keepContentUnderMasks: true,
+          maskAllLayers,
+          maskRevealOrder,
           fontScale,
           treeDirection,
         }
@@ -713,7 +745,7 @@ export function App() {
         }
       })
     },
-    [commitLesson, layout, themeId, maskMode, revealedIds, fontScale, treeDirection],
+    [commitLesson, layout, themeId, maskMode, maskAllLayers, maskRevealOrder, fontScale, treeDirection],
   )
 
   /** 双击单个连接触点快速复位到默认整洁路径（已在默认位时不推入空撤销项） */
@@ -760,6 +792,61 @@ export function App() {
     }))
     notify('已一键对齐所有卡片与连接触点回到默认网格位置')
   }, [commitLesson, layout, treeDirection, notify])
+
+  const handleToggleReveal = useCallback((maskKey: string) => {
+    setRevealedOrder((prev) =>
+      prev.includes(maskKey) ? prev.filter((k) => k !== maskKey) : [...prev, maskKey],
+    )
+  }, [])
+
+  /** 点击一下消失一个：按当前顺序依次淡出下一层遮挡 */
+  const handleRevealNextMask = useCallback(() => {
+    if (activeMaskKeys.length === 0) {
+      if (allMaskKeys.length > 0) {
+        notify('当前所有遮挡层已全部揭晓（按 R 或点「全部重遮」可重新覆盖）')
+      }
+      return
+    }
+    const targetKey = activeMaskKeys[0]
+    setRevealedOrder((prev) => (prev.includes(targetKey) ? prev : [...prev, targetKey]))
+  }, [activeMaskKeys, allMaskKeys.length, notify])
+
+  /** 撤回上一层：把刚刚消失的那一个遮挡层重新盖回去 */
+  const handleUndoLastReveal = useCallback(() => {
+    setRevealedOrder((prev) => {
+      const validSet = new Set(allMaskKeys)
+      for (let i = prev.length - 1; i >= 0; i -= 1) {
+        if (validSet.has(prev[i])) {
+          return [...prev.slice(0, i), ...prev.slice(i + 1)]
+        }
+      }
+      return prev
+    })
+  }, [allMaskKeys])
+
+  const handleRevealAllMasks = useCallback(() => {
+    setRevealedOrder(allMaskKeys)
+  }, [allMaskKeys])
+
+  const handleResetMasks = useCallback(() => {
+    setRevealedOrder([])
+  }, [])
+
+  const handleToggleMaskMode = useCallback(() => {
+    setInlineAnchor(null)
+    setRevealedOrder([])
+    setMaskMode((prev) => {
+      const next = !prev
+      if (next) {
+        const hasExplicit = lessonRef.current.diagram.nodes.some(
+          (n) => n.masked || (n.maskedFields && n.maskedFields.length > 0),
+        )
+        if (!hasExplicit) setMaskAllLayers(true)
+        notify('已进入逐层消失模式：直接点击画布任意处或按 Space，点一下消失一个')
+      }
+      return next
+    })
+  }, [notify])
 
   // 全局快捷键：Ctrl+S 立即存本地、Ctrl+0 复位缩放、Ctrl+Z/Y 撤销重做、Esc、Space 平移、方向键 0.05" 微调
   useEffect(() => {
@@ -808,6 +895,39 @@ export function App() {
         e.code === 'Space' &&
         !isFullscreen &&
         activeView === 'canvas' &&
+        maskMode &&
+        canvasZoom <= 1.0
+      ) {
+        e.preventDefault()
+        handleRevealNextMask()
+        return
+      }
+      if (
+        !isFullscreen &&
+        activeView === 'canvas' &&
+        maskMode &&
+        !inlineAnchor
+      ) {
+        if (e.key === 'ArrowRight' || e.key === 'Enter') {
+          e.preventDefault()
+          handleRevealNextMask()
+          return
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'Backspace') {
+          e.preventDefault()
+          handleUndoLastReveal()
+          return
+        }
+        if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault()
+          handleResetMasks()
+          return
+        }
+      }
+      if (
+        e.code === 'Space' &&
+        !isFullscreen &&
+        activeView === 'canvas' &&
         canvasZoom > 1.0 &&
         !liveDrag
       ) {
@@ -817,6 +937,7 @@ export function App() {
       }
       if (
         !isFullscreen &&
+        !maskMode &&
         activeView === 'canvas' &&
         !inlineAnchor &&
         selectedNodeId &&
@@ -848,24 +969,19 @@ export function App() {
     handleUndo,
     handleRedo,
     handleMoveNode,
+    handleRevealNextMask,
+    handleUndoLastReveal,
+    handleResetMasks,
     resetCanvasView,
     notify,
     isFullscreen,
     activeView,
+    maskMode,
     canvasZoom,
     liveDrag,
     inlineAnchor,
     selectedNodeId,
   ])
-
-  const handleToggleReveal = useCallback((maskKey: string) => {
-    setRevealedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(maskKey)) next.delete(maskKey)
-      else next.add(maskKey)
-      return next
-    })
-  }, [])
 
   const handleSelectNode = useCallback((id: string) => {
     setSelectedNodeId(id)
@@ -883,9 +999,10 @@ export function App() {
 
   const handleSidebarMaskToggled = useCallback(
     (maskedNow: boolean, label: string) => {
+      if (maskedNow) setMaskAllLayers(false)
       notify(
         maskedNow
-          ? `已标记挖空「${label}」（开启顶部「挖空提问」或导出双页 PPT 立即生效）`
+          ? `已标记挖空「${label}」（已切换为「仅已选挖空」，点顶部「挖空提问」或导出逐层动画 PPT 立即生效）`
           : `已取消「${label}」的挖空`,
       )
     },
@@ -901,30 +1018,30 @@ export function App() {
     setInlineAnchor(null)
   }, [])
 
-  // 全屏课堂演练快捷键
+  // 全屏课堂演练快捷键（支持 Space/→/Enter 消失下一层，←/Backspace 撤回上一层，R 全部重遮）
   useEffect(() => {
     if (!isFullscreen) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsFullscreen(false)
-      } else if (e.key === ' ' || e.key === 'ArrowRight') {
+      } else if (e.key === ' ' || e.key === 'ArrowRight' || e.key === 'Enter') {
         e.preventDefault()
         if (!maskMode) {
           setMaskMode(true)
-          setRevealedIds(new Set())
+          setRevealedOrder([])
           return
         }
-        const nextHidden = activeMaskKeys[0]
-        if (nextHidden) {
-          setRevealedIds((prev) => new Set(prev).add(nextHidden))
-        }
+        handleRevealNextMask()
+      } else if (e.key === 'ArrowLeft' || e.key === 'Backspace') {
+        e.preventDefault()
+        if (maskMode) handleUndoLastReveal()
       } else if (e.key.toLowerCase() === 'r') {
-        setRevealedIds(new Set())
+        handleResetMasks()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isFullscreen, maskMode, activeMaskKeys])
+  }, [isFullscreen, maskMode, handleRevealNextMask, handleUndoLastReveal, handleResetMasks])
 
   const handlePushMisconceptionToBoard = (item: MisconceptionItem) => {
     const newNote = {
@@ -977,12 +1094,18 @@ export function App() {
         fontScale,
         treeDirection,
         includeMasksInSingle: maskMode,
+        maskAllLayers,
+        maskRevealOrder,
       })
       const blob = new Blob([bytes.buffer as ArrayBuffer], {
         type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       })
       triggerBrowserDownload(blob, filename)
-      notify(`导出成功：${filename}（${slideCount} 页全原生矢量，直接拖进 PPT 可修改）`)
+      notify(
+        mode === 'animated_board'
+          ? `导出成功：${filename}（自带 PowerPoint/WPS 原生单击逐层消失动画！）`
+          : `导出成功：${filename}（${slideCount} 页全原生矢量，直接拖进 PPT 可修改）`,
+      )
     } catch (err) {
       notify(`PPTX 导出失败：${err instanceof Error ? err.message : '未知错误'}`)
     } finally {
@@ -990,9 +1113,19 @@ export function App() {
     }
   }
 
+  const getExportVisibleScene = useCallback(
+    () => ({
+      ...scene,
+      primitives: scene.primitives.filter(
+        (p) => !(p.kind === 'mask' && revealedIds.has(p.maskKey)),
+      ),
+    }),
+    [scene, revealedIds],
+  )
+
   const handleExportSvg = () => {
     setExportMenuOpen(false)
-    const svg = buildCleanSvg(scene)
+    const svg = buildCleanSvg(getExportVisibleScene())
     const cleanTitle = sanitizeExportTitle(lesson.diagram.title, lesson.meta.title)
     downloadBlob(
       new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
@@ -1004,7 +1137,7 @@ export function App() {
   const handleExportPng = async () => {
     setExportMenuOpen(false)
     try {
-      const svg = buildCleanSvg(scene)
+      const svg = buildCleanSvg(getExportVisibleScene())
       const blob = await svgToPngBlob(svg, 2)
       const cleanTitle = sanitizeExportTitle(lesson.diagram.title, lesson.meta.title)
       downloadBlob(blob, `${cleanTitle}_2x高清.png`)
@@ -1276,17 +1409,34 @@ export function App() {
                     </div>
                     <button
                       type="button"
+                      onClick={() => void handleExportPptx('animated_board')}
+                      className="flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-[#FAF8F4]"
+                    >
+                      <Play className="mt-0.5 h-4 w-4 shrink-0 text-[#C44D34]" />
+                      <div>
+                        <div className="text-xs font-bold text-[#1C1917]">
+                          逐层点击消失板书 .pptx{' '}
+                          <span className="rounded bg-[#FBECE8] px-1 py-0.5 text-[10px] font-semibold text-[#C44D34]">
+                            动画推荐
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#78716C]">
+                          PowerPoint/WPS 原生退出动画：点一下消失一层！
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleExportPptx('dual_board')}
                       className="flex w-full items-start gap-2.5 px-3 py-2 text-left hover:bg-[#FAF8F4]"
                     >
-                      <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-[#C44D34]" />
+                      <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-[#B45309]" />
                       <div>
-                        <div className="text-xs font-bold text-[#1C1917]">
-                          双页互动板书 .pptx{' '}
-                          <span className="text-[10px] font-semibold text-[#C44D34]">推荐</span>
+                        <div className="text-xs font-semibold text-[#1C1917]">
+                          双页互动板书 .pptx
                         </div>
                         <div className="text-[11px] text-[#78716C]">
-                          第1页精准挖空提问 + 第2页完整揭晓
+                          第1页带单击逐层消失动画 + 第2页无遮挡完整备份
                         </div>
                       </div>
                     </button>
@@ -1651,11 +1801,7 @@ export function App() {
 
                 <button
                   type="button"
-                  onClick={() => {
-                    setMaskMode((m) => !m)
-                    setInlineAnchor(null)
-                    setRevealedIds(new Set())
-                  }}
+                  onClick={handleToggleMaskMode}
                   className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
                     maskMode
                       ? 'border-[#C44D34] bg-[#FBECE8] text-[#A63A24]'
@@ -1663,14 +1809,16 @@ export function App() {
                   }`}
                 >
                   {maskMode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  {maskMode ? `挖空中 (${activeMaskKeys.length}待揭)` : '挖空提问'}
+                  {maskMode
+                    ? `逐层挖空 (${activeMaskKeys.length}/${allMaskKeys.length})`
+                    : '逐层挖空'}
                 </button>
 
-                {maskMode && revealedIds.size > 0 && (
+                {maskMode && revealedCount > 0 && (
                   <button
                     type="button"
-                    title="重新遮盖全部"
-                    onClick={() => setRevealedIds(new Set())}
+                    title="重新遮盖全部 (R)"
+                    onClick={handleResetMasks}
                     className="rounded-lg border border-[#DFD9CE] bg-white p-1.5 text-[#57534E] hover:text-[#1C1917]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
@@ -1679,9 +1827,13 @@ export function App() {
 
                 <button
                   type="button"
-                  title="全屏上课演示（Space 逐个揭晓）"
+                  title="全屏上课演示（点击画面或按 Space 逐层消失）"
                   onClick={() => {
                     setInlineAnchor(null)
+                    if (!maskMode) {
+                      setMaskMode(true)
+                      setRevealedOrder([])
+                    }
                     setIsFullscreen(true)
                   }}
                   className="rounded-lg border border-[#DFD9CE] bg-white p-1.5 text-[#44403C] hover:border-[#1C1917]"
@@ -1709,8 +1861,135 @@ export function App() {
               </div>
             </div>
 
+            {/* 课堂逐层消失控制条（开启「逐层挖空」时显示：点一下消失一个，支持撤回/重遮/切换顺序） */}
+            {maskMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7CFC8] bg-[#FDF6F4] px-4 py-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#A63A24]">
+                    <Layers className="h-3.5 w-3.5" />
+                    逐层消失演示
+                    <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#1C1917] shadow-2xs">
+                      已揭 {revealedCount} / {allMaskKeys.length}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    disabled={allMaskKeys.length > 0 && activeMaskKeys.length === 0}
+                    onClick={() => {
+                      if (allMaskKeys.length === 0) {
+                        setMaskAllLayers(true)
+                        setRevealedOrder([])
+                        return
+                      }
+                      handleRevealNextMask()
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-[#C44D34] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#A63A24] disabled:opacity-40"
+                  >
+                    <span>
+                      {allMaskKeys.length === 0
+                        ? '开启全图逐层遮挡'
+                        : activeMaskKeys.length > 0
+                          ? `点一下消失第 ${revealedCount + 1} 层`
+                          : '已全部揭晓'}
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={revealedCount === 0}
+                    onClick={handleUndoLastReveal}
+                    title="撤回刚刚消失的那一层 (← / Backspace)"
+                    className="inline-flex items-center gap-0.5 rounded-md border border-[#DFD9CE] bg-white px-2 py-1 text-[11px] font-medium text-[#44403C] hover:border-[#1C1917] disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" /> 撤回一层
+                  </button>
+                  <button
+                    type="button"
+                    disabled={activeMaskKeys.length === 0}
+                    onClick={handleRevealAllMasks}
+                    className="rounded-md border border-[#DFD9CE] bg-white px-2 py-1 text-[11px] font-medium text-[#57534E] hover:border-[#1C1917] hover:text-[#1C1917] disabled:opacity-40"
+                  >
+                    全部揭晓
+                  </button>
+                  <button
+                    type="button"
+                    disabled={revealedCount === 0}
+                    onClick={handleResetMasks}
+                    title="全部重新遮挡 (R)"
+                    className="rounded-md border border-[#DFD9CE] bg-white px-2 py-1 text-[11px] font-medium text-[#57534E] hover:border-[#1C1917] hover:text-[#1C1917] disabled:opacity-40"
+                  >
+                    全部重遮
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <div className="inline-flex rounded-md border border-[#DFD9CE] bg-white p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMaskAllLayers(true)
+                        setRevealedOrder([])
+                      }}
+                      className={`rounded px-2 py-0.5 font-medium transition ${
+                        maskAllLayers
+                          ? 'bg-[#1C1917] text-white'
+                          : 'text-[#57534E] hover:text-[#1C1917]'
+                      }`}
+                    >
+                      全图逐层
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMaskAllLayers(false)
+                        setRevealedOrder([])
+                      }}
+                      className={`rounded px-2 py-0.5 font-medium transition ${
+                        !maskAllLayers
+                          ? 'bg-[#1C1917] text-white'
+                          : 'text-[#57534E] hover:text-[#1C1917]'
+                      }`}
+                    >
+                      仅已选挖空
+                    </button>
+                  </div>
+
+                  <div className="inline-flex rounded-md border border-[#DFD9CE] bg-white p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMaskRevealOrder('branch_first')
+                        setRevealedOrder([])
+                      }}
+                      className={`rounded px-2 py-0.5 font-medium transition ${
+                        maskRevealOrder === 'branch_first'
+                          ? 'bg-[#C44D34] text-white'
+                          : 'text-[#57534E] hover:text-[#1C1917]'
+                      }`}
+                    >
+                      按分支依次
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMaskRevealOrder('layer_first')
+                        setRevealedOrder([])
+                      }}
+                      className={`rounded px-2 py-0.5 font-medium transition ${
+                        maskRevealOrder === 'layer_first'
+                          ? 'bg-[#C44D34] text-white'
+                          : 'text-[#57534E] hover:text-[#1C1917]'
+                      }`}
+                    >
+                      按层级推进
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* 小白上手极简引导条 */}
-            {showTip && (
+            {showTip && !maskMode && (
               <div className="flex items-center justify-between gap-2 border-b border-amber-200/70 bg-amber-50/75 px-4 py-1.5 text-[11px] text-amber-900">
                 <span>
                   💡 <strong>极速上手</strong>：<strong>单击</strong>文字原地改字/换色/挖空 ·{' '}
@@ -1796,6 +2075,9 @@ export function App() {
                     scene={scene}
                     selectedNodeId={selectedNodeId}
                     activeFieldKey={activeFieldKey}
+                    maskInteractive={maskMode}
+                    revealedMaskKeys={revealedIds}
+                    nextMaskKey={nextMaskKey}
                     panMode={spacePressed && canvasZoom > 1.0}
                     onSelectNode={handleSelectNode}
                     onEditField={handleEditField}
@@ -1805,6 +2087,7 @@ export function App() {
                     onLiveDragChange={setLiveDrag}
                     onBackgroundClick={handleClearInline}
                     onToggleRevealMask={handleToggleReveal}
+                    onRevealNextMask={handleRevealNextMask}
                   />
                 </div>
 
@@ -1819,9 +2102,10 @@ export function App() {
                       setInlineAnchor((prev) => (prev ? { ...prev, fieldKey: nextKey } : null))
                     }
                     onMaskToggled={(maskedNow, label) => {
+                      if (maskedNow) setMaskAllLayers(false)
                       notify(
                         maskedNow
-                          ? `已标记挖空「${label}」（点顶部「挖空提问」或导出双页 PPT 立即生效）`
+                          ? `已标记挖空「${label}」（已切换为「仅已选挖空」，点顶部「逐层挖空」或导出逐层动画 PPT 立即生效）`
                           : `已取消「${label}」的挖空标记`,
                       )
                     }}
@@ -1925,28 +2209,71 @@ export function App() {
       {/* 全屏课堂黑板演示浮层 */}
       {isFullscreen && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0C1015] p-4">
-          <div className="mb-3 flex w-full max-w-[1360px] items-center justify-between text-xs text-slate-300">
-            <div className="flex items-center gap-3">
+          <div className="mb-3 flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center gap-2.5">
               <span className="font-semibold text-white">{lesson.meta.title}</span>
               <span className="rounded bg-white/10 px-2 py-0.5 font-mono text-[11px]">
-                快捷键：Space / → 逐个揭示 · R 重置遮罩 · Esc 退出
+                单击画面 / Space 消失下一层 · ← 撤回一层 · R 全部重遮 · Esc 退出
               </span>
+              {maskMode && (
+                <span className="rounded bg-[#C44D34]/25 px-2 py-0.5 font-mono text-[11px] font-semibold text-[#FCA5A5]">
+                  已揭 {revealedCount} / {allMaskKeys.length}
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {maskMode && (
+                <>
+                  <button
+                    type="button"
+                    disabled={activeMaskKeys.length === 0}
+                    onClick={handleRevealNextMask}
+                    className="inline-flex items-center gap-1 rounded-md bg-[#C44D34] px-2.5 py-1 font-semibold text-white hover:bg-[#A63A24] disabled:opacity-40"
+                  >
+                    点一下消失一个 <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={revealedCount === 0}
+                    onClick={handleUndoLastReveal}
+                    className="rounded-md bg-white/10 px-2 py-1 text-white hover:bg-white/20 disabled:opacity-40"
+                  >
+                    撤回一层
+                  </button>
+                  <button
+                    type="button"
+                    disabled={revealedCount === 0}
+                    onClick={handleResetMasks}
+                    className="rounded-md bg-white/10 px-2 py-1 text-white hover:bg-white/20 disabled:opacity-40"
+                  >
+                    全部重遮
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMaskRevealOrder((o) => (o === 'branch_first' ? 'layer_first' : 'branch_first'))
+                      setRevealedOrder([])
+                    }}
+                    className="rounded-md bg-white/10 px-2 py-1 text-slate-200 hover:bg-white/20"
+                  >
+                    {maskRevealOrder === 'branch_first' ? '顺序：按分支' : '顺序：按层级'}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   setMaskMode((m) => !m)
-                  setRevealedIds(new Set())
+                  setRevealedOrder([])
                 }}
                 className="rounded-md bg-white/10 px-2.5 py-1 text-white hover:bg-white/20"
               >
-                {maskMode ? '切回完整板书' : '开启挖空提问'}
+                {maskMode ? '切回完整板书' : '开启逐层遮挡'}
               </button>
               <button
                 type="button"
                 onClick={() => setIsFullscreen(false)}
-                className="inline-flex items-center gap-1 rounded-md bg-[#C44D34] px-2.5 py-1 font-semibold text-white"
+                className="inline-flex items-center gap-1 rounded-md border border-white/20 bg-white/10 px-2.5 py-1 font-semibold text-white hover:bg-white/20"
               >
                 <Minimize2 className="h-3.5 w-3.5" /> 退出全屏
               </button>
@@ -1956,7 +2283,11 @@ export function App() {
             <VectorCanvas
               scene={scene}
               interactive={false}
+              maskInteractive={maskMode}
+              revealedMaskKeys={revealedIds}
+              nextMaskKey={nextMaskKey}
               onToggleRevealMask={handleToggleReveal}
+              onRevealNextMask={handleRevealNextMask}
             />
           </div>
         </div>
