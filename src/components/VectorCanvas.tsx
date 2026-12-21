@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 import { ACADEMIC_THEMES } from '../engine/themes'
 import type { VectorPrimitive, VectorScene } from '../types/lesson'
 import type { InlineEditAnchor } from './InlineFieldPopover'
@@ -14,8 +14,9 @@ interface VectorCanvasProps {
   interactive?: boolean
   onSelectNode?: (nodeId: string) => void
   onEditField?: (anchor: InlineEditAnchor, nodeId?: string) => void
+  onMoveNode?: (nodeId: string, dxIn: number, dyIn: number) => void
   onBackgroundClick?: () => void
-  onToggleRevealMask?: (nodeId: string) => void
+  onToggleRevealMask?: (maskKey: string) => void
   className?: string
 }
 
@@ -28,10 +29,25 @@ interface FieldRegion {
   h: number
 }
 
+interface DragState {
+  nodeId: string
+  boxX: number
+  boxY: number
+  boxW: number
+  boxH: number
+  startClientX: number
+  startClientY: number
+  dxSvg: number
+  dySvg: number
+  moved: boolean
+  clickedFieldKey?: string
+  clickedFieldAnchor?: InlineEditAnchor
+}
+
 function renderSvgPrimitive(
   prim: VectorPrimitive,
   themeId: VectorScene['themeId'],
-  onToggleRevealMask?: (nodeId: string) => void,
+  onToggleRevealMask?: (maskKey: string) => void,
 ) {
   const theme = ACADEMIC_THEMES[themeId]
 
@@ -124,7 +140,7 @@ function renderSvgPrimitive(
         className="cursor-pointer transition-opacity hover:opacity-85"
         onClick={(e) => {
           e.stopPropagation()
-          onToggleRevealMask?.(prim.nodeId)
+          onToggleRevealMask?.(prim.maskKey)
         }}
       >
         <rect
@@ -196,21 +212,40 @@ function renderSvgPrimitive(
   )
 }
 
-export function VectorCanvas({
+export const VectorCanvas = memo(function VectorCanvas({
   scene,
   selectedNodeId,
   activeFieldKey,
   interactive = true,
   onSelectNode,
   onEditField,
+  onMoveNode,
   onBackgroundClick,
   onToggleRevealMask,
   className = '',
 }: VectorCanvasProps) {
-  const [hoveredFieldKey, setHoveredFieldKey] = useState<string | null>(null)
+  const svgRef = useRef<SVGSVGElement | null>(null)
+  const [dragState, setDragState] = useState<DragState | null>(null)
   const vw = scene.width * PX
   const vh = scene.height * PX
   const theme = ACADEMIC_THEMES[scene.themeId]
+
+  // 静态图元层 memo 化：缩放、选中高亮、拖拽幽灵框变化时 0 重复计算 SVG 文本与形状
+  const basePrimitivesLayer = useMemo(
+    () =>
+      scene.primitives
+        .filter((p) => p.kind !== 'mask')
+        .map((p) => renderSvgPrimitive(p, scene.themeId, onToggleRevealMask)),
+    [scene.primitives, scene.themeId, onToggleRevealMask],
+  )
+
+  const maskPrimitivesLayer = useMemo(
+    () =>
+      scene.primitives
+        .filter((p) => p.kind === 'mask')
+        .map((p) => renderSvgPrimitive(p, scene.themeId, onToggleRevealMask)),
+    [scene.primitives, scene.themeId, onToggleRevealMask],
+  )
 
   // 按 fieldKey 聚合所有可点击原地编辑的文字/胶囊包围盒
   const fieldRegions = useMemo<FieldRegion[]>(() => {
@@ -271,8 +306,90 @@ export function VectorCanvas({
     return null
   }, [activeFieldKey, fieldRegions, scene.hitboxes, vw, vh])
 
+  const beginNodePointer = (
+    e: React.PointerEvent<SVGRectElement>,
+    nodeId: string,
+    clickedAnchor?: InlineEditAnchor,
+  ) => {
+    if (e.button !== 0 || !interactive) return
+    const hb = scene.hitboxes.find((h) => h.nodeId === nodeId)
+    if (!hb) return
+    e.stopPropagation()
+    e.currentTarget.setPointerCapture(e.pointerId)
+    setDragState({
+      nodeId,
+      boxX: hb.x * PX,
+      boxY: hb.y * PX,
+      boxW: hb.w * PX,
+      boxH: hb.h * PX,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      dxSvg: 0,
+      dySvg: 0,
+      moved: false,
+      clickedFieldKey: clickedAnchor?.fieldKey,
+      clickedFieldAnchor: clickedAnchor,
+    })
+  }
+
+  const handlePointerMove = (e: React.PointerEvent<SVGRectElement>) => {
+    if (!dragState || !svgRef.current) return
+    const rect = svgRef.current.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const rawDx = e.clientX - dragState.startClientX
+    const rawDy = e.clientY - dragState.startClientY
+    const moved = dragState.moved || Math.hypot(rawDx, rawDy) > 5
+    if (!moved) return
+    const dxSvg = (rawDx / rect.width) * vw
+    const dySvg = (rawDy / rect.height) * vh
+    setDragState((prev) => (prev ? { ...prev, moved: true, dxSvg, dySvg } : null))
+  }
+
+  const handlePointerUp = (e: React.PointerEvent<SVGRectElement>) => {
+    if (!dragState) return
+    e.stopPropagation()
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    }
+    const finished = dragState
+    setDragState(null)
+
+    if (finished.moved && onMoveNode) {
+      const dxIn = Number((finished.dxSvg / PX).toFixed(2))
+      const dyIn = Number((finished.dySvg / PX).toFixed(2))
+      if (Math.abs(dxIn) >= 0.04 || Math.abs(dyIn) >= 0.04) {
+        onSelectNode?.(finished.nodeId)
+        onMoveNode(finished.nodeId, dxIn, dyIn)
+        return
+      }
+    }
+
+    // 未拖动 -> 视为精准单击：直接选中卡片并弹出原地编辑气泡！
+    onSelectNode?.(finished.nodeId)
+    if (finished.clickedFieldAnchor && onEditField) {
+      onEditField(finished.clickedFieldAnchor, finished.nodeId)
+    } else if (onEditField) {
+      const titleReg = fieldRegions.find((r) => r.fieldKey === `node.${finished.nodeId}.title`)
+      if (titleReg) {
+        onEditField(
+          {
+            fieldKey: titleReg.fieldKey,
+            xPct: (titleReg.x / vw) * 100,
+            yPct: (titleReg.y / vh) * 100,
+            wPct: (titleReg.w / vw) * 100,
+            hPct: (titleReg.h / vh) * 100,
+          },
+          finished.nodeId,
+        )
+      }
+    }
+  }
+
+  const fieldHitClass = theme.isDark ? 'cg-field-hit cg-field-hit-dark' : 'cg-field-hit'
+
   return (
     <svg
+      ref={svgRef}
       viewBox={`0 0 ${vw} ${vh}`}
       className={`block w-full h-auto select-none ${className}`}
       role="img"
@@ -282,11 +399,9 @@ export function VectorCanvas({
       <rect x={0} y={0} width={vw} height={vh} fill={scene.background} />
 
       {/* 底层矢量图形与文字 */}
-      {scene.primitives
-        .filter((p) => p.kind !== 'mask')
-        .map((p) => renderSvgPrimitive(p, scene.themeId, onToggleRevealMask))}
+      {basePrimitivesLayer}
 
-      {/* 卡片整体选中外框（点击卡片空白区可选中并编辑标题） */}
+      {/* 卡片整体选中外框（支持按住自由拖动卡片微调位置，单击弹出编辑） */}
       {interactive &&
         scene.hitboxes.map((hb) => {
           const isSelected = selectedNodeId === hb.nodeId
@@ -299,36 +414,50 @@ export function VectorCanvas({
               height={hb.h * PX + 4}
               rx={10}
               ry={10}
-              fill="transparent"
+              className="cg-card-hit"
               stroke={isSelected ? theme.accent : 'transparent'}
               strokeWidth={isSelected ? 2 : 0}
               strokeOpacity={isSelected && highlightBox ? 0.35 : 0.85}
-              className="cursor-pointer transition-colors hover:stroke-[#C44D34]/45"
-              onClick={(e) => {
-                e.stopPropagation()
-                onSelectNode?.(hb.nodeId)
-                const titleReg = fieldRegions.find((r) => r.fieldKey === `node.${hb.nodeId}.title`)
-                if (titleReg && onEditField) {
-                  onEditField(
-                    {
-                      fieldKey: titleReg.fieldKey,
-                      xPct: (titleReg.x / vw) * 100,
-                      yPct: (titleReg.y / vh) * 100,
-                      wPct: (titleReg.w / vw) * 100,
-                      hPct: (titleReg.h / vh) * 100,
-                    },
-                    hb.nodeId,
-                  )
-                }
-              }}
-            />
+              onPointerDown={(e) => beginNodePointer(e, hb.nodeId)}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <title>单击编辑文字 · 按住可自由拖动卡片位置</title>
+            </rect>
           )
         })}
 
-      {/* 精确到每一行文字 / 公式 / 胶囊 / 副板书的“点哪改哪”可点击热区 */}
+      {/* 精确到每一行文字 / 公式 / 胶囊 / 副板书的“点哪改哪 & 拖卡片走”纯 CSS 热区（0 React 重渲染） */}
       {interactive &&
         fieldRegions.map((reg) => {
-          const isHovered = hoveredFieldKey === reg.fieldKey && activeFieldKey !== reg.fieldKey
+          const anchor: InlineEditAnchor = {
+            fieldKey: reg.fieldKey,
+            xPct: (reg.x / vw) * 100,
+            yPct: (reg.y / vh) * 100,
+            wPct: (reg.w / vw) * 100,
+            hPct: (reg.h / vh) * 100,
+          }
+          if (reg.nodeId && onMoveNode) {
+            return (
+              <rect
+                key={`freg-${reg.fieldKey}`}
+                x={reg.x - 3}
+                y={reg.y - 3}
+                width={reg.w + 6}
+                height={reg.h + 6}
+                rx={7}
+                ry={7}
+                className={fieldHitClass}
+                onPointerDown={(e) => beginNodePointer(e, reg.nodeId!, anchor)}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <title>单击直接改字 · 按住可拖动卡片位置</title>
+              </rect>
+            )
+          }
           return (
             <rect
               key={`freg-${reg.fieldKey}`}
@@ -338,27 +467,11 @@ export function VectorCanvas({
               height={reg.h + 6}
               rx={7}
               ry={7}
-              fill={isHovered ? (theme.isDark ? '#38BDF8' : '#D97706') : 'transparent'}
-              fillOpacity={isHovered ? 0.1 : 0}
-              stroke={isHovered ? (theme.isDark ? '#38BDF8' : '#D97706') : 'transparent'}
-              strokeWidth={isHovered ? 1.5 : 0}
-              strokeDasharray={isHovered ? '4 3' : undefined}
-              className="cursor-text"
-              onMouseEnter={() => setHoveredFieldKey(reg.fieldKey)}
-              onMouseLeave={() => setHoveredFieldKey((cur) => (cur === reg.fieldKey ? null : cur))}
+              className={fieldHitClass}
               onClick={(e) => {
                 e.stopPropagation()
                 if (reg.nodeId) onSelectNode?.(reg.nodeId)
-                onEditField?.(
-                  {
-                    fieldKey: reg.fieldKey,
-                    xPct: (reg.x / vw) * 100,
-                    yPct: (reg.y / vh) * 100,
-                    wPct: (reg.w / vw) * 100,
-                    hPct: (reg.h / vh) * 100,
-                  },
-                  reg.nodeId,
-                )
+                onEditField?.(anchor, reg.nodeId)
               }}
             >
               <title>点击直接修改文字</title>
@@ -366,13 +479,50 @@ export function VectorCanvas({
           )
         })}
 
-      {/* 顶层独立课堂挖空遮罩（点击即可翻开） */}
-      {scene.primitives
-        .filter((p) => p.kind === 'mask')
-        .map((p) => renderSvgPrimitive(p, scene.themeId, onToggleRevealMask))}
+      {/* 顶层独立课堂挖空遮罩（点击即可精确逐个翻开） */}
+      {maskPrimitivesLayer}
 
-      {/* 编辑聚焦实时定位高亮层（纯前端交互提示，绝不写入导出的 PPTX/SVG） */}
-      {highlightBox && (
+      {/* 拖拽卡片移位时的 60fps 轻量幽灵定位框 */}
+      {dragState?.moved && (
+        <g style={{ pointerEvents: 'none' }}>
+          <rect
+            x={dragState.boxX + dragState.dxSvg}
+            y={dragState.boxY + dragState.dySvg}
+            width={dragState.boxW}
+            height={dragState.boxH}
+            rx={10}
+            ry={10}
+            fill={theme.isDark ? '#38BDF8' : '#C44D34'}
+            fillOpacity={0.14}
+            stroke={theme.isDark ? '#38BDF8' : '#C44D34'}
+            strokeWidth={2.4}
+            strokeDasharray="7 4"
+          />
+          <rect
+            x={dragState.boxX + dragState.dxSvg + 6}
+            y={Math.max(8, dragState.boxY + dragState.dySvg - 24)}
+            width={116}
+            height={20}
+            rx={5}
+            fill={theme.isDark ? '#38BDF8' : '#C44D34'}
+          />
+          <text
+            x={dragState.boxX + dragState.dxSvg + 64}
+            y={Math.max(18, dragState.boxY + dragState.dySvg - 13.5)}
+            fontFamily={FONT_SANS}
+            fontSize={10.5}
+            fontWeight={700}
+            fill={theme.isDark ? '#0B1219' : '#FFFFFF'}
+            textAnchor="middle"
+            dominantBaseline="central"
+          >
+            松手落位 ({(dragState.dxSvg / PX).toFixed(1)}, {(dragState.dySvg / PX).toFixed(1)})
+          </text>
+        </g>
+      )}
+
+      {/* 编辑聚焦实时定位高亮层 */}
+      {highlightBox && !dragState?.moved && (
         <g style={{ pointerEvents: 'none' }}>
           <rect
             x={highlightBox.x - 3}
@@ -436,4 +586,4 @@ export function VectorCanvas({
       )}
     </svg>
   )
-}
+})

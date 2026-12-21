@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
-import { Check, EyeOff, Plus, Trash2, X } from 'lucide-react'
-import type { DiagramNode, LessonDiagram, NodeEmphasis } from '../types/lesson'
+import { Check, Eye, EyeOff, Plus, Trash2, X } from 'lucide-react'
+import { NODE_COLOR_LIST } from '../engine/themes'
+import type { DiagramNode, LessonDiagram, NodeColorId } from '../types/lesson'
 
 export interface InlineEditAnchor {
   fieldKey: string
@@ -17,6 +18,7 @@ interface InlineFieldPopoverProps {
   onUpdateDiagram: (next: LessonDiagram) => void
   onClose: () => void
   onSwitchToField?: (fieldKey: string) => void
+  onMaskToggled?: (maskedNow: boolean, label: string) => void
 }
 
 interface ResolvedField {
@@ -26,7 +28,45 @@ interface ResolvedField {
   placeholder: string
   node?: DiagramNode
   pointIndex?: number
+  /** 当前点中的精确挖空槽位（'formula' | 'conclusion' | 'point.0'.. | 'all'） */
+  maskSlot?: string
   onChange: (val: string) => void
+}
+
+/** 通用工具：精准切换节点内某一槽位的挖空状态 */
+export function toggleNodeMaskSlot(node: DiagramNode, slot: string): Partial<DiagramNode> {
+  if (slot === 'all') {
+    const isAll = Boolean(
+      (node.maskedFields && node.maskedFields.includes('all')) ||
+        (!node.maskedFields?.length && node.masked),
+    )
+    if (isAll) {
+      return { masked: false, maskedFields: [] }
+    }
+    return { masked: true, maskedFields: ['all'] }
+  }
+
+  // 如果之前是整卡挖空但没有明细列表，展开现有精细列表再切换目标项
+  let current: string[] = []
+  if (node.maskedFields && node.maskedFields.length > 0) {
+    current = node.maskedFields.filter((s) => s !== 'all')
+  }
+
+  const exists = current.includes(slot)
+  const nextFields = exists ? current.filter((s) => s !== slot) : [...current, slot]
+  return {
+    maskedFields: nextFields,
+    masked: nextFields.length > 0,
+  }
+}
+
+export function isNodeSlotSelectedForMask(node: DiagramNode, slot: string): boolean {
+  if (node.maskedFields && node.maskedFields.length > 0) {
+    if (slot === 'all') return node.maskedFields.includes('all')
+    return node.maskedFields.includes('all') || node.maskedFields.includes(slot)
+  }
+  if (slot === 'all') return Boolean(node.masked)
+  return false
 }
 
 function resolveField(
@@ -126,6 +166,7 @@ function resolveField(
         value: node.title,
         placeholder: '输入简洁标题',
         node,
+        maskSlot: 'all',
         onChange: (val) => patchNode({ title: val }),
       }
     }
@@ -136,6 +177,7 @@ function resolveField(
         value: node.tag ?? '',
         placeholder: '如：高考高频 / 归谬分支',
         node,
+        maskSlot: 'all',
         onChange: (val) => patchNode({ tag: val || undefined }),
       }
     }
@@ -146,6 +188,7 @@ function resolveField(
         value: node.stageLabel ?? '',
         placeholder: '如：1785 年 / 阶段 01',
         node,
+        maskSlot: 'all',
         onChange: (val) => patchNode({ stageLabel: val || undefined }),
       }
     }
@@ -166,6 +209,7 @@ function resolveField(
         value: node.formula ?? '',
         placeholder: '如：a = F合 / m 或 $\\frac{QK^T}{\\sqrt{d_k}}$',
         node,
+        maskSlot: 'formula',
         onChange: (val) => patchNode({ formula: val || undefined }),
       }
     }
@@ -176,6 +220,7 @@ function resolveField(
         value: node.summary ?? '',
         placeholder: '简短补充说明',
         node,
+        maskSlot: 'all',
         onChange: (val) => patchNode({ summary: val || undefined }),
       }
     }
@@ -186,6 +231,7 @@ function resolveField(
         value: node.conclusion ?? '',
         placeholder: '如：产生矛盾，排除 / 小赵排名下降',
         node,
+        maskSlot: 'conclusion',
         onChange: (val) => patchNode({ conclusion: val || undefined }),
       }
     }
@@ -198,6 +244,7 @@ function resolveField(
         placeholder: '输入要点内容，支持 $公式$ 和 -> 箭头',
         node,
         pointIndex: idx,
+        maskSlot: `point.${idx}`,
         onChange: (val) => {
           const nextPts = [...node.points]
           nextPts[idx] = val
@@ -216,6 +263,7 @@ export function InlineFieldPopover({
   onUpdateDiagram,
   onClose,
   onSwitchToField,
+  onMaskToggled,
 }: InlineFieldPopoverProps) {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const field = resolveField(anchor.fieldKey, diagram, onUpdateDiagram)
@@ -230,9 +278,8 @@ export function InlineFieldPopover({
 
   if (!field) return null
 
-  // 智能定位：默认贴在目标块正下方，靠近底部时自动翻到目标块正上方，左右夹紧不出画布边缘
-  const placeAbove = anchor.yPct + anchor.hPct > 64
-  const centerX = Math.max(18, Math.min(82, anchor.xPct + anchor.wPct / 2))
+  const placeAbove = anchor.yPct + anchor.hPct > 60
+  const centerX = Math.max(19, Math.min(81, anchor.xPct + anchor.wPct / 2))
   const topPct = placeAbove
     ? Math.max(2, anchor.yPct - 2)
     : Math.min(96, anchor.yPct + anchor.hPct + 2)
@@ -260,11 +307,9 @@ export function InlineFieldPopover({
     onClose()
   }
 
-  const empOptions: Array<{ id: NodeEmphasis; label: string; activeCls: string }> = [
-    { id: 'normal', label: '蓝灰', activeCls: 'border-blue-600 bg-blue-50 text-blue-700 font-bold' },
-    { id: 'key', label: '翠绿成立', activeCls: 'border-emerald-600 bg-emerald-50 text-emerald-700 font-bold' },
-    { id: 'warning', label: '朱红排除', activeCls: 'border-red-600 bg-red-50 text-red-700 font-bold' },
-  ]
+  const activeColor: NodeColorId = field.node?.color ?? 'auto'
+  const slotMasked =
+    field.node && field.maskSlot ? isNodeSlotSelectedForMask(field.node, field.maskSlot) : false
 
   return (
     <div
@@ -274,7 +319,7 @@ export function InlineFieldPopover({
         transform: placeAbove ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
       }}
       onClick={(e) => e.stopPropagation()}
-      className="absolute z-40 w-[330px] max-w-[92%] rounded-xl border-2 border-[#D97706] bg-white p-3 shadow-2xl"
+      className="absolute z-40 w-[356px] max-w-[94%] rounded-xl border-2 border-[#D97706] bg-white p-3 shadow-2xl"
     >
       {/* 标题条 */}
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -320,68 +365,99 @@ export function InlineFieldPopover({
         />
       )}
 
-      {/* 卡片专属小白一键动作：换色 / 挖空 / 加一步 / 删此步 */}
+      {/* 单张卡片 8 色直选 + 精确挖空此项 */}
       {field.node && (
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#EFEAE0] pt-2">
-          <div className="flex items-center gap-1">
-            {empOptions.map((opt) => {
-              const active = (field.node?.emphasis ?? 'normal') === opt.id
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => patchNode({ emphasis: opt.id })}
-                  className={`rounded border px-1.5 py-0.5 text-[10px] transition ${
-                    active
-                      ? opt.activeCls
-                      : 'border-[#E3DDD3] bg-[#FAF8F4] text-[#57534E] hover:border-[#B9B0A2]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              )
-            })}
-          </div>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              title="切换课堂挖空遮罩"
-              onClick={() => patchNode({ masked: !field.node?.masked })}
-              className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
-                field.node.masked
-                  ? 'border-[#C44D34] bg-[#FBECE8] text-[#A63A24]'
-                  : 'border-[#E3DDD3] bg-[#FAF8F4] text-[#57534E] hover:border-[#1C1917]'
-              }`}
-            >
-              <EyeOff className="h-3 w-3" />
-              {field.node.masked ? '已挖空' : '挖空'}
-            </button>
-            <button
-              type="button"
-              title="给当前卡片增加一条要点/推理步骤"
-              onClick={handleAddStep}
-              className="inline-flex items-center gap-0.5 rounded border border-[#E3DDD3] bg-[#FAF8F4] px-1.5 py-0.5 text-[10px] font-medium text-[#44403C] hover:border-[#C44D34] hover:text-[#C44D34]"
-            >
-              <Plus className="h-3 w-3" /> 加一步
-            </button>
-            {field.pointIndex !== undefined && field.node.points.length > 1 && (
+        <div className="mt-2.5 space-y-2 border-t border-[#EFEAE0] pt-2">
+          {/* 单卡 8 色选色条 */}
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="shrink-0 text-[10px] font-medium text-[#78716C]">单卡配色</span>
+            <div className="flex items-center gap-1">
               <button
                 type="button"
-                title="删除当前这条要点"
-                onClick={handleDeleteCurrentPoint}
-                className="rounded border border-[#E3DDD3] p-0.5 text-[#A8A29E] hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                title="跟随整体主题"
+                onClick={() => patchNode({ color: 'auto' })}
+                className={`rounded px-1.5 py-0.5 text-[10px] transition ${
+                  activeColor === 'auto'
+                    ? 'bg-[#1C1917] font-semibold text-white'
+                    : 'border border-[#E3DDD3] bg-[#FAF8F4] text-[#57534E] hover:border-[#1C1917]'
+                }`}
               >
-                <Trash2 className="h-3 w-3" />
+                默认
               </button>
+              {NODE_COLOR_LIST.map((c) => {
+                const selected = activeColor === c.id
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    title={c.label}
+                    onClick={() => patchNode({ color: c.id })}
+                    className={`h-4 w-4 rounded-full border border-black/15 transition ${
+                      selected ? 'scale-115 ring-2 ring-[#1C1917] ring-offset-1' : 'hover:scale-110'
+                    }`}
+                    style={{ backgroundColor: c.swatch }}
+                  />
+                )
+              })}
+            </div>
+          </div>
+
+          {/* 精确挖空开关 + 加一步 + 删此步 */}
+          <div className="flex items-center justify-between gap-1.5">
+            {field.maskSlot ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const patch = toggleNodeMaskSlot(field.node!, field.maskSlot!)
+                  patchNode(patch)
+                  onMaskToggled?.(!slotMasked, field.label)
+                }}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition ${
+                  slotMasked
+                    ? 'border-[#C44D34] bg-[#FBECE8] text-[#A63A24]'
+                    : 'border-[#E3DDD3] bg-[#FAF8F4] text-[#44403C] hover:border-[#C44D34] hover:text-[#C44D34]'
+                }`}
+              >
+                {slotMasked ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                {field.maskSlot === 'all'
+                  ? slotMasked
+                    ? '已设为整卡挖空'
+                    : '设为整卡挖空'
+                  : slotMasked
+                    ? '已挖空此位置'
+                    : '单独挖空此位置'}
+              </button>
+            ) : (
+              <span />
             )}
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                title="给当前卡片增加一条要点/推理步骤"
+                onClick={handleAddStep}
+                className="inline-flex items-center gap-0.5 rounded-md border border-[#E3DDD3] bg-[#FAF8F4] px-2 py-1 text-[11px] font-medium text-[#44403C] hover:border-[#C44D34] hover:text-[#C44D34]"
+              >
+                <Plus className="h-3 w-3" /> 加一步
+              </button>
+              {field.pointIndex !== undefined && field.node.points.length > 1 && (
+                <button
+                  type="button"
+                  title="删除当前这条要点"
+                  onClick={handleDeleteCurrentPoint}
+                  className="rounded-md border border-[#E3DDD3] p-1 text-[#A8A29E] hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
 
       {/* 底部确认栏 */}
-      <div className="mt-2 flex items-center justify-between text-[10px] text-[#78716C]">
-        <span>{field.multiline ? 'Ctrl+Enter 完成 · Esc 关闭' : '按 Enter 完成 · 支持 $公式$'}</span>
+      <div className="mt-2.5 flex items-center justify-between text-[10px] text-[#78716C]">
+        <span>{field.multiline ? 'Ctrl+Enter 完成 · Esc 关闭' : 'Enter 完成 · 支持 $公式$'}</span>
         <button
           type="button"
           onClick={onClose}

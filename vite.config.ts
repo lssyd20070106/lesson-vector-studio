@@ -2,13 +2,19 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, type Plugin } from 'vite'
+import { viteSingleFile } from 'vite-plugin-singlefile'
 
 function deriveModelsEndpoint(chatEndpoint: string): string {
   const cleaned = chatEndpoint.trim().replace(/\/+$/, '')
   if (cleaned.endsWith('/chat/completions')) {
     return cleaned.slice(0, -'/chat/completions'.length) + '/models'
   }
-  if (cleaned.endsWith('/v1') || cleaned.endsWith('/v3') || cleaned.endsWith('/v4') || cleaned.endsWith('/openai')) {
+  if (
+    cleaned.endsWith('/v1') ||
+    cleaned.endsWith('/v3') ||
+    cleaned.endsWith('/v4') ||
+    cleaned.endsWith('/openai')
+  ) {
     return `${cleaned}/models`
   }
   return cleaned.replace(/\/completions$/, '/models')
@@ -101,8 +107,26 @@ function llmProxyPlugin(): Plugin {
   }
 }
 
+const isSingleFile = process.env.SINGLEFILE === '1'
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), llmProxyPlugin()],
+  base: './',
+  plugins: [
+    react(),
+    tailwindcss(),
+    llmProxyPlugin(),
+    ...(isSingleFile ? [viteSingleFile()] : []),
+  ],
+  build: isSingleFile
+    ? {
+        outDir: 'dist-portable',
+        assetsInlineLimit: 100_000_000,
+        chunkSizeWarningLimit: 5000,
+      }
+    : {
+        outDir: 'dist',
+        chunkSizeWarningLimit: 700,
+      },
   server: {
     host: true,
     port: 5178,

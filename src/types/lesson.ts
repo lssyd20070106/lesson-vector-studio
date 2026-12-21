@@ -15,9 +15,27 @@ export type DiagramLayoutType =
 export type ThemeId =
   | 'swiss_editorial'
   | 'oxford_academic'
-  | 'obsidian_board'
   | 'sage_science'
+  | 'imperial_plum'
+  | 'nordic_frost'
+  | 'warm_parchment'
+  | 'matcha_cream'
+  | 'rose_clay'
+  | 'obsidian_board'
+  | 'chalk_green'
+  | 'midnight_indigo'
   | 'mono_print'
+
+export type NodeColorId =
+  | 'auto'
+  | 'crimson'
+  | 'emerald'
+  | 'cobalt'
+  | 'amber'
+  | 'violet'
+  | 'teal'
+  | 'slate'
+  | 'terracotta'
 
 export type NodeEmphasis = 'normal' | 'key' | 'warning'
 
@@ -29,14 +47,21 @@ export interface DiagramNode {
   tag?: string
   formula?: string
   emphasis?: NodeEmphasis
-  /** 课堂挖空遮罩（上课时可点击揭示，导出双页 PPT 时第一页自动留白） */
+  /** 单张卡片自定义专属色（'auto' 或未填时跟随主题与 emphasis） */
+  color?: NodeColorId
+  /** 整卡课堂挖空开关（当 maskedFields 未设置时生效） */
   masked?: boolean
+  /** 精确挖空位置列表：支持 'formula' | 'conclusion' | 'point.0'..'point.4' | 'all' */
+  maskedFields?: string[]
   /** 用于 timeline 的时间/阶段标签，或用于 matrix 的对比对象名 */
   stageLabel?: string
   /** 用于 logic_flow 的步骤间连接词（指向下一节点） */
   nextLabel?: string
   /** 用于 reasoning_tree 的实心终局结论框（留空时自动取 points 最后一条） */
   conclusion?: string
+  /** 用户在画布上手动拖动卡片微调的自由位置偏移（英寸），导出 PPTX/SVG 同步生效 */
+  offsetX?: number
+  offsetY?: number
 }
 
 export interface BoardSideNote {
@@ -172,6 +197,8 @@ export interface MaskOverlayPrimitive {
   kind: 'mask'
   id: string
   nodeId: string
+  /** 精确挖空项唯一键，如 "n1::point.1" 或 "n1::formula" 或 "n1::all" */
+  maskKey: string
   fieldKey?: string
   x: number
   y: number

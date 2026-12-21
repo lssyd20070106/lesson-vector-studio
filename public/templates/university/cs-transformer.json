@@ -1,0 +1,119 @@
+{
+  "id": "uni-cs-transformer",
+  "meta": {
+    "title": "Transformer 自注意力机制核心原理",
+    "subject": "深度学习 / 人工智能导论",
+    "stage": "university",
+    "classLevel": "honors",
+    "duration": "90 分钟",
+    "bigIdea": "抛弃循环依赖，用 Q/K/V 全局矩阵并行计算任意两词的语义关联权重，以 O(1) 路径长度捕捉长程依赖。"
+  },
+  "recommendedLayout": "logic_flow",
+  "diagram": {
+    "title": "Scaled Dot-Product Self-Attention：从 Token 序列到上下文表征",
+    "subtitle": "核心推导链：词嵌入+位置编码 → QKV 线性投影 → 缩放点积相似度 → Softmax 加权聚合",
+    "rootConcept": "Attention(Q,K,V) = softmax(QKᵀ / √dk) · V",
+    "nodes": [
+      {
+        "id": "t1",
+        "title": "输入表征 + 位置编码",
+        "tag": "Input Layer",
+        "formula": "X = Embedding(tokens) + PE",
+        "stageLabel": "Step 1",
+        "nextLabel": "线性映射",
+        "emphasis": "normal",
+        "points": [
+          "并行输入整句序列 [N, d_model]，彻底打破 RNN 串行瓶颈",
+          "因注意力本身具置换不变性，必须注入绝对/旋转位置编码（Sinusoidal / RoPE）"
+        ]
+      },
+      {
+        "id": "t2",
+        "title": "Q / K / V 三路线性投影",
+        "tag": "语义解耦",
+        "formula": "Q = X·Wq,  K = X·Wk,  V = X·Wv",
+        "stageLabel": "Step 2",
+        "nextLabel": "全局两两匹配",
+        "emphasis": "key",
+        "points": [
+          "Query（查询）：当前词想寻找什么上下文信息",
+          "Key（键）：每个词对外宣称的语义索引特征",
+          "Value（值）：被匹配后实际输出的信息载荷"
+        ]
+      },
+      {
+        "id": "t3",
+        "title": "缩放点积与 Softmax 归一化",
+        "tag": "关键数学细节",
+        "formula": "A = softmax( (Q·Kᵀ) / √dk + Mask )",
+        "stageLabel": "Step 3",
+        "nextLabel": "加权融合",
+        "emphasis": "warning",
+        "masked": true,
+        "points": [
+          "除以 √dk 目的：防止维度大时点积方差暴涨，避免 Softmax 进入梯度消失饱和区",
+          "因果掩码（Causal Mask）：Decoder 屏蔽未来 token，防止自回归预测泄密"
+        ]
+      },
+      {
+        "id": "t4",
+        "title": "多头拼接与残差归一化",
+        "tag": "Multi-Head",
+        "formula": "Out = LayerNorm( X + Concat(h1..hn)·Wo )",
+        "stageLabel": "Step 4",
+        "emphasis": "key",
+        "masked": true,
+        "points": [
+          "多头（Multi-Head）：在不同子空间同时捕获指代、语法、语义等多种依赖",
+          "残差连接 + LayerNorm 保障深层堆叠时的梯度稳定流动"
+        ]
+      }
+    ],
+    "boardSideNotes": [
+      {
+        "id": "tsn1",
+        "kind": "formula",
+        "title": "方差稳定性推导",
+        "content": "若 q,k ~ N(0,1)，则 Var(q·k) = dk。\n除以 √dk 后 Var = 1，\n确保 softmax 梯度健康！"
+      },
+      {
+        "id": "tsn2",
+        "kind": "warning",
+        "title": "复杂度瓶颈提醒",
+        "content": "自注意力矩阵为 N×N，显存与计算复杂度均为 O(N²·d)，这是长上下文推理昂贵的根本原因（引出 FlashAttention / KV Cache）。"
+      }
+    ],
+    "footerNote": "工程延伸：推理阶段只需缓存历史 Token 的 K、V 矩阵（KV Cache），即可避免重复计算。"
+  },
+  "misconceptions": [
+    {
+      "id": "tm1",
+      "tag": "数学直觉盲区",
+      "mistake": "以为除以 √dk 只是随手做个归一化，换成除以 dk 也差不多",
+      "why": "未从概率论方差叠加的角度推导点积分布。",
+      "correction": "板书现场三行推导：独立同分布随机变量和的方差等于 dk，标准差为 √dk，所以必须除 √dk 才能把方差拉回 1。"
+    }
+  ],
+  "openingHooks": [
+    {
+      "id": "th1",
+      "type": "case",
+      "title": "一句歧义句秒懂 Attention：“动物没有过马路，因为它太累/太宽了”",
+      "script": "只换句尾一个形容词（tired vs wide），人脑瞬间把“它”分别绑定到“动物”或“马路”。问学生：传统固定词向量怎么可能同时表达这两种指向？引出动态上下文加权。",
+      "questionChain": [
+        "如果每个词必须动态去“查”全句里谁和自己最相关，应该设计怎样的查询机制？",
+        "为什么不直接用 X·Xᵀ，而要拆成独立可学习的 Q、K、V 三个投影矩阵？"
+      ]
+    }
+  ],
+  "quizItems": [
+    {
+      "id": "tq1",
+      "tier": "standard",
+      "targetConcept": "维度与矩阵形状追踪",
+      "question": "设批大小 B=2，序列长 N=128，d_model=512，头数 h=8。写出单个头内 Q·Kᵀ 矩阵的精确维度。",
+      "answer": "[2, 8, 128, 128]（单头为 [128, 128]），每头特征维 dk = 512 / 8 = 64。",
+      "analysis": "注意 Q·Kᵀ 的空间大小只与序列长度平方 N² 成正比，与 dk 无关。"
+    }
+  ]
+}

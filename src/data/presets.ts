@@ -1,781 +1,157 @@
-import type { LessonPrepPackage } from '../types/lesson'
+import type { DiagramLayoutType, EducationStage, LessonPrepPackage } from '../types/lesson'
 
-export const PRESET_LESSONS: LessonPrepPackage[] = [
-  {
-    id: 'logic-contradiction-ranking',
-    meta: {
-      title: '归谬排除法：真假话排名逻辑推理',
-      subject: '逻辑推理 / 数学思辨',
-      stage: 'university',
-      classLevel: 'standard',
-      duration: '45 分钟',
-      bigIdea: '面对条件真假不确定的分叉命题，先锁定核心支点作二元假设，沿必然推出链验证是否自相矛盾，排除伪枝即得唯一正解。',
-    },
-    recommendedLayout: 'reasoning_tree',
-    diagram: {
-      title: '完整推理过程：二元假设与归谬排除路径',
-      subtitle: '以“小李的排名变化”为分叉原点，红枝推出自相矛盾直接排除，绿枝锁定唯一结论',
-      rootConcept: '小李的排名变化',
-      nodes: [
-        {
-          id: 'r1',
-          title: '假设上升',
-          tag: '归谬分支',
-          emphasis: 'warning',
-          masked: false,
-          stageLabel: '分支 A',
-          points: ['①②全部为真', '①真，推出自己下降'],
-          conclusion: '产生矛盾，排除',
-        },
-        {
-          id: 'r2',
-          title: '确定下降',
-          tag: '有效分支',
-          emphasis: 'key',
-          masked: true,
-          stageLabel: '分支 B',
-          points: ['①②至少一假', '①真，所以②假'],
-          conclusion: '小赵排名下降',
-        },
-      ],
-      boardSideNotes: [
-        {
-          id: 'rsn1',
-          kind: 'formula',
-          title: '归谬排除核心式',
-          content: '假设 P 成立 ⇒ 推出 ¬P\n则必有 ¬P 为真（排中律 + 矛盾律）',
-        },
-        {
-          id: 'rsn2',
-          kind: 'warning',
-          title: '高频逻辑陷阱',
-          content: '“并非全部为真”等价于“至少有一假”，切忌误推成“①②全部为假”！',
-        },
-      ],
-      footerNote: '解题心法：优先选择牵涉条件最多、且只有二元可能的对象作为树状推理的根节点。',
-    },
-    misconceptions: [
-      {
-        id: 'lm1',
-        tag: '否定词误用',
-        mistake: '把“并非①②全部为真”直接理解成“①②全为假”',
-        why: '忽略了德·摩根定律：¬(A ∧ B) = ¬A ∨ ¬B（至少一假），而非 ¬A ∧ ¬B。',
-        correction: '板书一句口诀：“全真的反面是至少一假，全假的反面才是至少一真。”',
-      },
-      {
-        id: 'lm2',
-        tag: '盲目穷举',
-        mistake: '从无关次要人物开始假设，画出一大堆无法收敛的分支',
-        why: '没有识别出题目中出现频次最高、能直接触发真假开关的“枢纽对象”。',
-        correction: '先圈出同时出现在题干条件和前提开关里的核心主语（如本题的小李），一刀两断只分两枝。',
-      },
-    ],
-    openingHooks: [
-      {
-        id: 'lh1',
-        type: 'conflict',
-        title: '“假设自己赢了，结果推导出自己输了”',
-        script: '让学生不列公式先凭直觉盲猜：为什么在逻辑推理里，最快的破题办法往往不是正面求证谁对，而是故意假设一个看起来顺眼的条件，看它能不能把自己逼进死胡同？',
-        questionChain: [
-          '如果假设“小李排名上升”，题干给的条件①②会出现什么真假组合？',
-          '顺着①为真往下推，为什么直接推翻了我们刚刚的假设？',
-          '排除了上升之后，“下降”分支里为什么能从“至少一假”进一步锁死②必假？',
-        ],
-      },
-    ],
-    quizItems: [
-      {
-        id: 'lq1',
-        tier: 'foundation',
-        targetConcept: '德·摩根定律否定',
-        question: '“甲乙两人均及格”为假，能必然推出什么结论？',
-        answer: '甲不及格，或者乙不及格（至少有一人不及格）。',
-        analysis: '¬(甲 ∧ 乙) ⇔ ¬甲 ∨ ¬乙，不可推出两人都没及格。',
-      },
-      {
-        id: 'lq2',
-        tier: 'standard',
-        targetConcept: '归谬假设验证',
-        question: '若“如果 A 成立，则 A 不成立”恒为真，请判断 A 的真假。',
-        answer: 'A 必然为假。',
-        analysis: '由 (A → ¬A) ⇔ (¬A ∨ ¬A) ⇔ ¬A，假设 A 真必导出矛盾，故 A 必假。',
-      },
-      {
-        id: 'lq3',
-        tier: 'challenge',
-        targetConcept: '多条件分叉树构建',
-        question: '三人中仅一人说真话，甲说“乙说假话”，乙说“丙说假话”，丙说“甲乙都说假话”。用二元推理树锁定唯一真话者。',
-        answer: '乙说真话，甲、丙说假话。',
-        analysis: '以丙为根分叉：若丙真→甲乙全假，但乙假⇒丙真不矛盾？不对，若甲假⇒乙真，产生矛盾排除；故丙假，进而乙说“丙假”为真，唯一成立。',
-      },
-    ],
+export interface ExternalTemplateEntry {
+  id: string
+  title: string
+  subject: string
+  stage: EducationStage
+  category: string
+  layout: DiagramLayoutType
+  file: string
+}
+
+/**
+ * 主包仅内置 1 套精悍默认示例，保持打包体积极致轻量；
+ * 其余高中/大学各学科模板均外置存放于 public/templates/ 目录按需懒加载。
+ */
+export const DEFAULT_STARTER_LESSON: LessonPrepPackage = {
+  id: 'logic-contradiction-ranking',
+  meta: {
+    title: '归谬排除法：真假话排名逻辑推理',
+    subject: '逻辑推理 / 数学思辨',
+    stage: 'university',
+    classLevel: 'standard',
+    duration: '45 分钟',
+    bigIdea: '面对条件真假不确定的分叉命题，先锁定核心支点作二元假设，沿必然推出链验证是否自相矛盾，排除伪枝即得唯一正解。',
   },
-  {
-    id: 'hs-physics-newton2',
-    meta: {
-      title: '牛顿第二定律与动力学建模',
-      subject: '物理',
-      stage: 'high_school',
-      classLevel: 'standard',
-      duration: '45 分钟',
-      bigIdea: '合力决定瞬时加速度，而非速度本身；建立规范受力模型是解题核心。',
-    },
-    recommendedLayout: 'board_layout',
-    diagram: {
-      title: '牛顿第二定律：从定性规律到动力学建模',
-      subtitle: '主线逻辑：瞬时矢量关系 → 隔离/整体法建模 → 临界突变分析',
-      rootConcept: 'F合 = ma（动力学枢纽）',
-      nodes: [
-        {
-          id: 'n1',
-          title: '核心内涵：四性辨析',
-          tag: '概念奠基',
-          formula: 'a = F合 / m  （因果与矢量性）',
-          emphasis: 'key',
-          stageLabel: '步骤 01',
-          nextLabel: '指导建模',
-          points: [
-            '因果性：F合是产生加速度a的唯一原因，不是a决定F',
-            '矢量性：a的方向始终与F合方向严格一致',
-            '瞬时性：力变则a同步突变，速度v因惯性不能突变',
-            '独立性：各方向分力独立产生对应方向分加速度',
-          ],
-        },
-        {
-          id: 'n2',
-          title: '规范解题四步建模',
-          tag: '方法论',
-          emphasis: 'normal',
-          masked: true,
-          stageLabel: '步骤 02',
-          nextLabel: '处理复杂系统',
-          points: [
-            '选对象：单一物体用隔离法，共加速度系统优先整体法',
-            '画受力：按“重力→弹力→摩擦力”顺序防漏力多力',
-            '建坐标：优先沿加速度方向建x轴，减少分解次数',
-            '列方程：∑Fx = ma，∑Fy = 0，联立运动学公式求解',
-          ],
-        },
-        {
-          id: 'n3',
-          title: '高频突破：瞬时突变模型',
-          tag: '高考高频',
-          emphasis: 'warning',
-          masked: true,
-          stageLabel: '步骤 03',
-          nextLabel: '归纳边界',
-          points: [
-            '轻绳 / 刚性接触面：形变极小，剪断瞬间弹力立即归零',
-            '轻弹簧 / 橡皮筋：形变量大，剪断其他绳瞬间弹力不变',
-            '判别铁律：先求剪断前各力，再锁定“可突变”与“不突变”对象',
-          ],
-        },
-      ],
-      boardSideNotes: [
-        {
-          id: 'sn1',
-          kind: 'formula',
-          title: '正交分解标准式',
-          content: '∑Fx = m·ax\n∑Fy = m·ay\n(优先令 x 轴 // 加速度 a)',
-        },
-        {
-          id: 'sn2',
-          kind: 'warning',
-          title: '两大致命误区',
-          content: '① 误以为“力减小则速度立刻减小”（实为加速度减小，若a与v同向仍在加速）；\n② 把“ma”误画成额外的一个“惯性力”。',
-        },
-        {
-          id: 'sn3',
-          kind: 'example',
-          title: '课堂对比实验思考',
-          content: '天花板下用细绳和轻弹簧分别串联两小球：剪断上方细绳瞬间，上下两球加速度各为多少？',
-        },
-      ],
-      footerNote: '教学提示：先用弹簧/细绳对比触发认知冲突，再引出正交分解建模规范。',
-    },
-    misconceptions: [
+  recommendedLayout: 'reasoning_tree',
+  diagram: {
+    title: '完整推理过程：二元假设与归谬排除路径',
+    subtitle: '以“小李的排名变化”为分叉原点，红枝推出自相矛盾直接排除，绿枝锁定唯一结论',
+    rootConcept: '小李的排名变化',
+    nodes: [
       {
-        id: 'm1',
-        tag: '概念混淆',
-        mistake: '“物体所受合力减小，速度一定随之减小”',
-        why: '学生受生活直觉干扰，把加速度 a 与速度 v 混为一谈，忽略了速度变化取决于 a 与 v 的方向夹角。',
-        correction: '用“汽车松一半油门仍在加速超车”类比：只要 F合 方向仍与 v 同向，物体就做加速度减小的加速运动，速度继续增大。',
+        id: 'r1',
+        title: '假设上升',
+        tag: '归谬分支',
+        emphasis: 'warning',
+        masked: false,
+        stageLabel: '分支 A',
+        points: ['①②全部为真', '①真，推出自己下降'],
+        conclusion: '产生矛盾，排除',
       },
       {
-        id: 'm2',
-        tag: '受力图画错',
-        mistake: '在受力分析图上多画出一个“冲力”或“合外力”',
-        why: '把运动效果（合力、向心力）当成了施力物体施加的性质力。',
-        correction: '强制“施力物体核验法”：画每一个力必须口头说出施力物体是谁，找不到施力物体的力立即擦掉。',
-      },
-      {
-        id: 'm3',
-        tag: '弹簧突变错误',
-        mistake: '认为剪断与弹簧相连的细绳后，弹簧弹力瞬间消失',
-        why: '忽略了轻弹簧恢复明显形变需要时间，与刚性细绳的微观形变机制混淆。',
-        correction: '一句话口诀定锚：“绳断力秒零，簧在形未变”——弹簧两端只要不瞬间自由，弹力在 t=0+ 保持原值。',
+        id: 'r2',
+        title: '确定下降',
+        tag: '有效分支',
+        emphasis: 'key',
+        masked: true,
+        stageLabel: '分支 B',
+        points: ['①②至少一假', '①真，所以②假'],
+        conclusion: '小赵排名下降',
       },
     ],
-    openingHooks: [
+    boardSideNotes: [
       {
-        id: 'h1',
-        type: 'conflict',
-        title: '“剪绳瞬间”双球坠落悬念',
-        script: '展示挂在轻弹簧下方的两个相同小球：上方是细绳，中间是弹簧。让学生先盲猜“剪断上方细绳的 0.01 秒内，下面那颗球会立刻往下掉吗？”绝大多数人会猜“一起掉”，随后用慢动作视频揭示下方小球瞬间悬停的惊奇画面。',
-        questionChain: [
-          '剪断瞬间，下面小球受到的重力变了吗？弹簧长度来得及收缩吗？',
-          '既然下方小球合力仍为零，为什么上方小球加速度却瞬间变成 2g？',
-          '如果把中间换成细绳，两球的瞬时状态又会发生什么变化？',
-        ],
+        id: 'rsn1',
+        kind: 'formula',
+        title: '归谬排除核心式',
+        content: '假设 P 成立 ⇒ 推出 ¬P\n则必有 ¬P 为真（排中律 + 矛盾律）',
       },
       {
-        id: 'h2',
-        type: 'case',
-        title: '电梯失重称重实验',
-        script: '站上电子秤在电梯启动与减速瞬间读数变化：质量没变，为什么秤的示数一会儿变大、一会儿变小？引导区分“实重（重力）”与“视重（支持力）”。',
-        questionChain: [
-          '电梯向上减速时，你的加速度方向朝哪？合力朝哪？',
-          '由此判断支持力大于还是小于重力？这叫超重还是失重？',
-        ],
+        id: 'rsn2',
+        kind: 'warning',
+        title: '高频逻辑陷阱',
+        content: '“并非全部为真”等价于“至少有一假”，切忌误推成“①②全部为假”！',
       },
     ],
-    quizItems: [
-      {
-        id: 'q1',
-        tier: 'foundation',
-        targetConcept: '力与运动方向辨析',
-        question: '质量 2kg 的物体在光滑水平面上以 4m/s 向右运动，若受到逐渐减小但始终向右的水平拉力，物体速度如何变化？',
-        answer: '速度继续向右增大，但增大得越来越慢，直至拉力为零时达到最大并匀速。',
-        analysis: '拉力方向与速度同向，加速度始终向右（a > 0），故速度持续增大；拉力减小仅使加速度减小。',
-      },
-      {
-        id: 'q2',
-        tier: 'standard',
-        targetConcept: '正交分解列方程',
-        question: '倾角 37° 光滑斜面上有一质量 m 滑块，求其下滑加速度及对斜面压力。（sin37°=0.6, cos37°=0.8）',
-        answer: 'a = g·sin37° = 0.6g；压力 N = mg·cos37° = 0.8mg。',
-        analysis: '沿斜面建 x 轴：mgsinθ = ma ⇒ a = 0.6g；垂直斜面 y 轴：N - mgcosθ = 0 ⇒ N = 0.8mg。',
-      },
-      {
-        id: 'q3',
-        tier: 'challenge',
-        targetConcept: '弹簧-细绳瞬时突变',
-        question: 'A、B 两球质量均为 m，上方细绳拉住 A，A、B 间用轻弹簧相连静止悬挂。突然剪断上方细绳瞬间，求 aA 与 aB。',
-        answer: 'aA = 2g（竖直向下），aB = 0。',
-        analysis: '剪断前弹簧弹力 T = mg。剪断瞬间弹簧形变未变，T 仍为 mg。对 B：mg - T = 0 ⇒ aB = 0；对 A：mg + T = maA ⇒ aA = 2g。',
-      },
-    ],
+    footerNote: '解题心法：优先选择牵涉条件最多、且只有二元可能的对象作为树状推理的根节点。',
   },
-  {
-    id: 'uni-finance-dupont',
-    meta: {
-      title: '杜邦分析体系与 ROE 价值拆解',
-      subject: '财务管理 / 会计学',
-      stage: 'university',
-      classLevel: 'standard',
-      duration: '90 分钟',
-      bigIdea: 'ROE 不是孤立盈利指标，而是“盈利质量 × 运营效率 × 资本杠杆”三维商业模式的映射。',
+  misconceptions: [
+    {
+      id: 'lm1',
+      tag: '否定词误用',
+      mistake: '把“并非①②全部为真”直接理解成“①②全为假”',
+      why: '忽略了德·摩根定律：¬(A ∧ B) = ¬A ∨ ¬B（至少一假），而非 ¬A ∧ ¬B。',
+      correction: '板书一句口诀：“全真的反面是至少一假，全假的反面才是至少一真。”',
     },
-    recommendedLayout: 'hierarchy_tree',
-    diagram: {
-      title: '杜邦分析体系（DuPont Analysis）：ROE 驱动因子逐层拆解',
-      subtitle: '从财报结果反推商业本质：高净利、高周转还是高杠杆？',
-      rootConcept: '净资产收益率 ROE = 净利润 / 平均股东权益',
-      nodes: [
-        {
-          id: 'd1',
-          title: '销售净利率（盈利维度）',
-          tag: '利润表核心',
-          formula: '净利润 / 营业收入',
-          emphasis: 'key',
-          stageLabel: '因子 01',
-          nextLabel: '×',
-          points: [
-            '反映核心护城河：定价权、毛利率与期间费用控制力',
-            '拆解路径：毛利率 − 销管研费率 ± 投资收益与税负',
-            '典型行业：奢侈品、高端白酒（如茅台）、头部软件 SaaS',
-          ],
-        },
-        {
-          id: 'd2',
-          title: '总资产周转率（效率维度）',
-          tag: '营运效率',
-          formula: '营业收入 / 平均总资产',
-          emphasis: 'normal',
-          masked: true,
-          stageLabel: '因子 02',
-          nextLabel: '×',
-          points: [
-            '反映资产变现与供应链管理能力（薄利多销的核心引擎）',
-            '关键抓手：应收账款周转天数、存货周转天数、固定资产利用率',
-            '典型行业：沃尔玛/Costco 零售、快消品、高效制造业',
-          ],
-        },
-        {
-          id: 'd3',
-          title: '权益乘数（杠杆维度）',
-          tag: '资本结构',
-          formula: '总资产 / 股东权益 = 1 / (1 − 资产负债率)',
-          emphasis: 'warning',
-          masked: true,
-          stageLabel: '因子 03',
-          nextLabel: '风险校验',
-          points: [
-            '衡量财务杠杆对股东回报的放大效应（双刃剑）',
-            '必须区分“经营性无息负债（占款能力）”与“有息金融负债”',
-            '风险底线：当 ROA < 债务税后利率时，高杠杆反而加速亏损',
-          ],
-        },
-        {
-          id: 'd4',
-          title: '管理报表改进（进阶框架）',
-          tag: 'CPA / 实务',
-          formula: 'ROE = 净经营资产净利率 + (净经营资产净利率 − 税后利息率) × 净财务杠杆',
-          emphasis: 'normal',
-          stageLabel: '实务拓展',
-          points: [
-            '传统杜邦缺陷：未区分经营活动与金融活动，资产与损益口径不匹配',
-            '核心修正：将资产拆分为净经营资产与金融资产，精准定位真实杠杆贡献',
-          ],
-        },
-      ],
-      boardSideNotes: [
-        {
-          id: 'dsn1',
-          kind: 'formula',
-          title: '三因素恒等式',
-          content: 'ROE = 净利率 × 总资产周转率 × 权益乘数\nROA = 净利率 × 总资产周转率',
-        },
-        {
-          id: 'dsn2',
-          kind: 'warning',
-          title: '财报分析防雷点',
-          content: '看到高 ROE 切忌直接点赞！先核查是否靠“高有息负债”硬拉，或靠“非经常性损益（卖资产）”一次性做高。',
-        },
-        {
-          id: 'dsn3',
-          kind: 'example',
-          title: '课堂同台对比',
-          content: '贵州茅台 vs 沃尔玛 vs 商业银行：三者 ROE 均可达 15%~25%，各自靠哪一根支柱？',
-        },
-      ],
-      footerNote: '实务提醒：传统杜邦重在快速定位企业商业模式，深度估值须配合自由现金流与改进管理报表。',
+    {
+      id: 'lm2',
+      tag: '盲目穷举',
+      mistake: '从无关次要人物开始假设，画出一大堆无法收敛的分支',
+      why: '没有识别出题目中出现频次最高、能直接触发真假开关的“枢纽对象”。',
+      correction: '先圈出同时出现在题干条件和前提开关里的核心主语（如本题的小李），一刀两断只分两枝。',
     },
-    misconceptions: [
-      {
-        id: 'dm1',
-        tag: '分析浅表化',
-        mistake: '“权益乘数越高，财务风险就一定越大”',
-        why: '学生未区分负债性质，把对上下游强势占款形成的无息负债（应付账款/预收款）等同于高息银行借款。',
-        correction: '举格力/京东或预付制企业案例：同样 70% 负债率，无息经营负债体现的是产业链话语权，而非偿债危机。',
-      },
-      {
-        id: 'dm2',
-        tag: '公式口径错位',
-        mistake: '计算 ROE 与周转率时直接用期末资产/权益，忽略期初期末平均数',
-        why: '混淆了利润表（时期流量）与资产负债表（时点存量）的时间属性。',
-        correction: '强调“流量对存量必取均值”，尤其当企业当年有大额增发、并购或分红时，期末口径会严重失真。',
-      },
-    ],
-    openingHooks: [
-      {
-        id: 'dh1',
-        type: 'case',
-        title: '三家“同样 20% ROE”的神秘公司盲猜',
-        script: '只在大屏列出 A、B、C 三家真实上市公司的 ROE（都在 20% 左右），遮住公司名，只给净利率、周转率、权益乘数三组数字，让学生在 2 分钟内猜出谁是高端酒企、谁是连锁商超、谁是房地产/银行。',
-        questionChain: [
-          '同样给股东赚 20% 回报，为什么三家公司的赚钱姿势截然不同？',
-          '如果宏观经济下行、利率上升，哪一家企业的 20% ROE 最容易瞬间崩塌？',
-          '作为 CFO，如果行业进入成熟期毛利见顶，你还能从哪两个维度稳住 ROE？',
-        ],
-      },
-    ],
-    quizItems: [
-      {
-        id: 'dq1',
-        tier: 'foundation',
-        targetConcept: '三因素拆解计算',
-        question: '某公司销售净利率 8%，总资产周转率 1.5 次，资产负债率 50%，求其 ROA 与 ROE。',
-        answer: 'ROA = 12%，权益乘数 = 2，ROE = 24%。',
-        analysis: 'ROA = 8% × 1.5 = 12%；权益乘数 = 1/(1-50%) = 2；ROE = 12% × 2 = 24%。',
-      },
-      {
-        id: 'dq2',
-        tier: 'standard',
-        targetConcept: '连环替代法因素分析',
-        question: '企业今年 ROE 从 15% 升至 18%，但净利率下滑 2%、周转率不变，唯一上升的是权益乘数。评价这一变化的质量。',
-        answer: '属于“盈利质量恶化、纯靠加杠杆掩盖”的脆弱增长，需警惕偿债风险。',
-        analysis: '经营端（ROA）实际在萎缩，若未来债务成本高于 ROA，杠杆将转为负效应。',
-      },
-      {
-        id: 'dq3',
-        tier: 'challenge',
-        targetConcept: '传统 vs 改进杜邦体系',
-        question: '某科技公司账上趴着 500 亿现金与理财，导致传统口径的总资产周转率偏低。应如何修正分析结论？',
-        answer: '将超额现金与金融资产剥离出经营资产，改用“净经营资产周转率”评估主业真实效率。',
-        analysis: '传统总资产混杂了大量低收益金融资产，会系统性低估企业主营业务的真实周转效率与 ROIC。',
-      },
-    ],
-  },
-  {
-    id: 'hs-bio-respiration',
-    meta: {
-      title: '有氧呼吸与无氧呼吸机制辨析',
-      subject: '生物',
-      stage: 'high_school',
-      classLevel: 'standard',
-      duration: '45 分钟',
-      bigIdea: '呼吸作用本质是有机物逐步氧化分解、能量分级释放并偶联 ATP 合成的精细调控过程。',
-    },
-    recommendedLayout: 'compare_matrix',
-    diagram: {
-      title: '细胞呼吸核心辨析：有氧呼吸 vs 两种无氧呼吸路径',
-      subtitle: '紧扣“场所—反应物—产物—能量去向”四维主线彻底告别死记硬背',
-      rootConcept: '细胞呼吸代谢网络',
-      nodes: [
-        {
-          id: 'b1',
-          title: '有氧呼吸',
-          tag: '彻底氧化',
-          formula: 'C6H12O6 + 6O2 + 6H2O → 6CO2 + 12H2O',
-          emphasis: 'key',
-          stageLabel: '路径 A',
-          points: [
-            '发生场所：细胞质基质（一阶段）+ 线粒体基质与内膜（二、三阶段）',
-            '氧气参与：第三阶段在线粒体内膜，与 [H] 结合生成水并释放大量能量',
-            '分解程度：有机物彻底氧化分解为 CO2 和 H2O',
-            '能量效率：释放大量能量，合成约 30~32 分子 ATP（其余以热能散失）',
-          ],
-        },
-        {
-          id: 'b2',
-          title: '酒精发酵（无氧）',
-          tag: '酵母菌 / 大多数植物',
-          formula: 'C6H12O6 → 2C2H5OH + 2CO2',
-          emphasis: 'normal',
-          masked: true,
-          stageLabel: '路径 B',
-          points: [
-            '发生场所：全过程仅在细胞质基质中进行，无需线粒体',
-            '氧气参与：不需要 O2；第二阶段丙酮酸被 [H] 还原，不合成 ATP',
-            '分解程度：不彻底氧化，大部分化学能仍储存在酒精中',
-            '能量效率：仅第一阶段释放少量能量，生成 2 分子 ATP',
-          ],
-        },
-        {
-          id: 'b3',
-          title: '乳酸发酵（无氧）',
-          tag: '动物骨骼肌 / 乳酸菌',
-          formula: 'C6H12O6 → 2C3H6O3',
-          emphasis: 'warning',
-          masked: true,
-          stageLabel: '路径 C',
-          points: [
-            '发生场所：全过程仅在细胞质基质（含成熟红细胞、马铃薯块茎）',
-            '氧气参与：不需要 O2；无 CO2 产生，第二阶段不合成 ATP',
-            '分解程度：不彻底氧化，大部分化学能仍储存在乳酸中',
-            '能量效率：仅第一阶段释放少量能量，生成 2 分子 ATP',
-          ],
-        },
+  ],
+  openingHooks: [
+    {
+      id: 'lh1',
+      type: 'conflict',
+      title: '“假设自己赢了，结果推导出自己输了”',
+      script: '让学生不列公式先凭直觉盲猜：为什么在逻辑推理里，最快的破题办法往往不是正面求证谁对，而是故意假设一个看起来顺眼的条件，看它能不能把自己逼进死胡同？',
+      questionChain: [
+        '如果假设“小李排名上升”，题干给的条件①②会出现什么真假组合？',
+        '顺着①为真往下推，为什么直接推翻了我们刚刚的假设？',
+        '排除了上升之后，“下降”分支里为什么能从“至少一假”进一步锁死②必假？',
       ],
-      boardSideNotes: [
-        {
-          id: 'bsn1',
-          kind: 'formula',
-          title: '气体比例判别法则',
-          content: 'CO2/O2 = 1 → 纯有氧\nCO2/O2 > 1 → 有氧 + 酒精发酵\n不耗O2只产CO2 → 纯酒精发酵',
-        },
-        {
-          id: 'bsn2',
-          kind: 'warning',
-          title: '高考三大高频陷阱',
-          content: '① 无氧呼吸第二阶段“释放少量能量” ❌（完全不产生 ATP！）\n② 无线粒体生物不能有氧呼吸 ❌（硝化/蓝细菌可在质膜进行）\n③ 剧烈运动人体产 CO2 来自无氧呼吸 ❌（人体无氧产乳酸不产 CO2）。',
-        },
-      ],
-      footerNote: '记忆锚点：三类呼吸的第一阶段（糖酵解：葡萄糖→丙酮酸+[H]+少量ATP）完全一致！',
     },
-    misconceptions: [
-      {
-        id: 'bm1',
-        tag: '能量考点陷阱',
-        mistake: '认为无氧呼吸第一、第二阶段均产生少量 ATP',
-        why: '类比有氧呼吸三个阶段都产 ATP 产生负迁移。',
-        correction: '强调无氧呼吸第二阶段只是把丙酮酸还原以消耗堆积的 [H]，完全不合成 ATP。',
-      },
-      {
-        id: 'bm2',
-        tag: '细胞器误区',
-        mistake: '认为“没有线粒体的细胞只能进行无氧呼吸”',
-        why: '忽略了原核生物（如好氧细菌、蓝细菌）细胞膜上同样附着有氧呼吸酶系。',
-        correction: '区分真核与原核：真核细胞有氧呼吸主要在线粒体；原核好氧菌靠细胞膜完成。',
-      },
-    ],
-    openingHooks: [
-      {
-        id: 'bh1',
-        type: 'conflict',
-        title: '“400 米冲刺肌肉酸痛”与“酿酒冒泡”同源吗？',
-        script: '提问：同样是缺氧代谢，为什么百米冲刺后大腿酸胀却不会像发面一样“鼓泡泡”？引导从酶的种类差异切入两种无氧路径。',
-        questionChain: [
-          '人体细胞缺氧时产生的乳酸里，是不是还锁着大量没用完的能量？',
-          '既然同样消耗 1 摩尔葡萄糖，有氧和无氧产生的 ATP 差了十几倍，剩下的能量去哪了？',
-        ],
-      },
-    ],
-    quizItems: [
-      {
-        id: 'bq1',
-        tier: 'foundation',
-        targetConcept: '第一阶段共性',
-        question: '有氧呼吸与无氧呼吸完全相同的阶段发生在什么场所？产物是什么？',
-        answer: '场所为细胞质基质；产物为丙酮酸、[H] 和少量 ATP。',
-        analysis: '糖酵解是所有细胞呼吸共同的进化起点，不需氧气参与。',
-      },
-      {
-        id: 'bq2',
-        tier: 'standard',
-        targetConcept: '气体计量比推算',
-        question: '酵母菌在某氧浓度下吸收 O2 3mol，释放 CO2 5mol，求无氧呼吸与有氧呼吸消耗葡萄糖之比。',
-        answer: '2 : 1。',
-        analysis: '有氧耗 O2 3mol ⇒ 产 CO2 3mol，耗糖 0.5mol；无氧产 CO2 2mol ⇒ 耗糖 1mol；比值 1 : 0.5 = 2 : 1。',
-      },
-    ],
-  },
-  {
-    id: 'hs-history-indrev',
-    meta: {
-      title: '第一次工业革命的因果传导与世界格局',
-      subject: '历史',
-      stage: 'high_school',
-      classLevel: 'honors',
-      duration: '45 分钟',
-      bigIdea: '工业革命并非孤立的技术发明，而是制度保障、资本市场、能源革命与全球殖民网络共振的结构性跃迁。',
+  ],
+  quizItems: [
+    {
+      id: 'lq1',
+      tier: 'foundation',
+      targetConcept: '德·摩根定律否定',
+      question: '“甲乙两人均及格”为假，能必然推出什么结论？',
+      answer: '甲不及格，或者乙不及格（至少有一人不及格）。',
+      analysis: '¬(甲 ∧ 乙) ⇔ ¬甲 ∨ ¬乙，不可推出两人都没及格。',
     },
-    recommendedLayout: 'timeline_evo',
-    diagram: {
-      title: '第一次工业革命：从英国前提条件到世界市场初步形成',
-      subtitle: '长时段因果链条：制度奠基 → 纺织突破 → 动力革命 → 交通拓展 → 全球体系重构',
-      rootConcept: '第一次工业革命（1765–1840s）',
-      nodes: [
-        {
-          id: 'hi1',
-          title: '前提积累：英国为何率先爆发',
-          tag: '条件共振',
-          stageLabel: '1688–1760s',
-          emphasis: 'normal',
-          nextLabel: '市场倒逼技术',
-          points: [
-            '制度保障：光荣革命确立君主立宪制与专利保护制度',
-            '资本与原料：海外殖民扩张与三角贸易积累原始资本',
-            '劳动力与市场：圈地运动释放自由劳动力，国内外棉布需求激增',
-          ],
-        },
-        {
-          id: 'hi2',
-          title: '棉纺织业：机械化链式突破',
-          tag: '起点突破',
-          stageLabel: '1765–1779',
-          emphasis: 'key',
-          nextLabel: '水力受限',
-          points: [
-            '1765 哈格里夫斯发明珍妮纺纱机，揭开工业革命序幕',
-            '水力纺纱机与骡机推动工厂制取代分散手工工场',
-            '瓶颈显现：水力选址受河流与季节严重制约',
-          ],
-        },
-        {
-          id: 'hi3',
-          title: '动力革命：瓦特改良蒸汽机',
-          tag: '核心转折',
-          stageLabel: '1785 年',
-          emphasis: 'key',
-          masked: true,
-          nextLabel: '驱动交通革命',
-          points: [
-            '摆脱自然地理限制，工厂向煤炭产地与城市高度集聚',
-            '推动冶金、采煤与机器制造业爆发，进入“蒸汽时代”',
-            '奠定现代工厂纪律、流水线分工与标准化生产雏形',
-          ],
-        },
-        {
-          id: 'hi4',
-          title: '交通与格局：世界市场初步形成',
-          tag: '全球影响',
-          stageLabel: '1807–1840s',
-          emphasis: 'warning',
-          masked: true,
-          points: [
-            '汽船（1807）与蒸汽机车（1814）压缩时空，降低跨区域运费',
-            '英国成为“世界工厂”，自由主义经济思想兴起（废除《谷物法》）',
-            '社会结构撕裂：工业资产阶级与无产阶级对立，殖民体系扩张（鸦片战争）',
-          ],
-        },
-      ],
-      boardSideNotes: [
-        {
-          id: 'hisn1',
-          kind: 'warning',
-          title: '历史解释避坑',
-          content: '瓦特不是“发明”蒸汽机，而是“改良”了纽科门蒸汽机并引入分离冷凝器与曲柄连杆，使其具备通用动力价值。',
-        },
-        {
-          id: 'hisn2',
-          kind: 'example',
-          title: '中外历史时空联动',
-          content: '1840 年英国完成第一次工业革命之际，正是中国鸦片战争爆发之年——廉价商品倾销与船坚炮利皆源于此。',
-        },
-      ],
-      footerNote: '大概念线索：技术创新解决“生产瓶颈”，而市场与制度决定技术能否转化为规模生产力。',
+    {
+      id: 'lq2',
+      tier: 'standard',
+      targetConcept: '归谬假设验证',
+      question: '若“如果 A 成立，则 A 不成立”恒为真，请判断 A 的真假。',
+      answer: 'A 必然为假。',
+      analysis: '由 (A → ¬A) ⇔ (¬A ∨ ¬A) ⇔ ¬A，假设 A 真必导出矛盾，故 A 必假。',
     },
-    misconceptions: [
-      {
-        id: 'hm1',
-        tag: '单一归因谬误',
-        mistake: '把工业革命爆发单纯归因于“英国科学家比较聪明、瓦特发明了蒸汽机”',
-        why: '忽略了“高工资 + 廉价煤炭”的成本结构诱因，以及专利法与市场需求的拉动作用。',
-        correction: '引入罗伯特·艾伦视角：只有当人工贵、煤炭便宜且市场足够大时，企业家才愿意砸钱用机器替代人力。',
-      },
-    ],
-    openingHooks: [
-      {
-        id: 'hh1',
-        type: 'history',
-        title: '“为什么不是同时期更富庶的江南，而是英伦三岛？”',
-        script: '展示 1750 年中英 GDP 与手工纺织规模对比图：清代江南同样商品经济繁荣、手工技术高超，为什么现代机器大工业却诞生在英国？瞬间点燃高中生思辨欲望。',
-        questionChain: [
-          '从能源地理看，英国煤矿位置与运河网相比江南有什么成本优势？',
-          '从政治与产权看，商人阶层在两国政策制定中的话语权差异如何？',
-        ],
-      },
-    ],
-    quizItems: [
-      {
-        id: 'hq1',
-        tier: 'standard',
-        targetConcept: '生产组织形式演变',
-        question: '工厂制相较于此前的手工工场，最本质的生产方式变革是什么？',
-        answer: '以机器大生产取代手工劳动，实行集中场地、统一动力与严格时间纪律管理。',
-        analysis: '阿克莱特水力纺纱厂是现代工厂制度开端，瓦特蒸汽机使其在全国普及。',
-      },
-    ],
-  },
-  {
-    id: 'uni-cs-transformer',
-    meta: {
-      title: 'Transformer 自注意力机制核心原理',
-      subject: '深度学习 / 人工智能导论',
-      stage: 'university',
-      classLevel: 'honors',
-      duration: '90 分钟',
-      bigIdea: '抛弃循环依赖，用 Q/K/V 全局矩阵并行计算任意两词的语义关联权重，以 O(1) 路径长度捕捉长程依赖。',
+    {
+      id: 'lq3',
+      tier: 'challenge',
+      targetConcept: '多条件分叉树构建',
+      question: '三人中仅一人说真话，甲说“乙说假话”，乙说“丙说假话”，丙说“甲乙都说假话”。用二元推理树锁定唯一真话者。',
+      answer: '乙说真话，甲、丙说假话。',
+      analysis: '以丙为根分叉：若丙真→甲乙全假，但甲假又推不出协调真值产生矛盾排除；故丙假，乙说“丙假”为真，唯一成立。',
     },
-    recommendedLayout: 'logic_flow',
-    diagram: {
-      title: 'Scaled Dot-Product Self-Attention：从 Token 序列到上下文表征',
-      subtitle: '核心推导链：词嵌入+位置编码 → QKV 线性投影 → 缩放点积相似度 → Softmax 加权聚合',
-      rootConcept: 'Attention(Q,K,V) = softmax(QKᵀ / √dk) · V',
-      nodes: [
-        {
-          id: 't1',
-          title: '输入表征 + 位置编码',
-          tag: 'Input Layer',
-          formula: 'X = Embedding(tokens) + PE',
-          stageLabel: 'Step 1',
-          nextLabel: '线性映射',
-          emphasis: 'normal',
-          points: [
-            '并行输入整句序列 [N, d_model]，彻底打破 RNN 串行瓶颈',
-            '因注意力本身具置换不变性，必须注入绝对/旋转位置编码（Sinusoidal / RoPE）',
-          ],
-        },
-        {
-          id: 't2',
-          title: 'Q / K / V 三路线性投影',
-          tag: '语义解耦',
-          formula: 'Q = X·Wq,  K = X·Wk,  V = X·Wv',
-          stageLabel: 'Step 2',
-          nextLabel: '全局两两匹配',
-          emphasis: 'key',
-          points: [
-            'Query（查询）：当前词想寻找什么上下文信息',
-            'Key（键）：每个词对外宣称的语义索引特征',
-            'Value（值）：被匹配后实际输出的信息载荷',
-          ],
-        },
-        {
-          id: 't3',
-          title: '缩放点积与 Softmax 归一化',
-          tag: '关键数学细节',
-          formula: 'A = softmax( (Q·Kᵀ) / √dk + Mask )',
-          stageLabel: 'Step 3',
-          nextLabel: '加权融合',
-          emphasis: 'warning',
-          masked: true,
-          points: [
-            '除以 √dk 目的：防止维度大时点积方差暴涨，避免 Softmax 进入梯度消失饱和区',
-            '因果掩码（Causal Mask）：Decoder 屏蔽未来 token，防止自回归预测泄密',
-          ],
-        },
-        {
-          id: 't4',
-          title: '多头拼接与残差归一化',
-          tag: 'Multi-Head',
-          formula: 'Out = LayerNorm( X + Concat(h1..hn)·Wo )',
-          stageLabel: 'Step 4',
-          emphasis: 'key',
-          masked: true,
-          points: [
-            '多头（Multi-Head）：在不同子空间同时捕获指代、语法、语义等多种依赖',
-            '残差连接 + LayerNorm 保障深层堆叠时的梯度稳定流动',
-          ],
-        },
-      ],
-      boardSideNotes: [
-        {
-          id: 'tsn1',
-          kind: 'formula',
-          title: '方差稳定性推导',
-          content: '若 q,k ~ N(0,1)，则 Var(q·k) = dk。\n除以 √dk 后 Var = 1，\n确保 softmax 梯度健康！',
-        },
-        {
-          id: 'tsn2',
-          kind: 'warning',
-          title: '复杂度瓶颈提醒',
-          content: '自注意力矩阵为 N×N，显存与计算复杂度均为 O(N²·d)，这是长上下文推理昂贵的根本原因（引出 FlashAttention / KV Cache）。',
-        },
-      ],
-      footerNote: '工程延伸：推理阶段只需缓存历史 Token 的 K、V 矩阵（KV Cache），即可避免重复计算。',
-    },
-    misconceptions: [
-      {
-        id: 'tm1',
-        tag: '数学直觉盲区',
-        mistake: '以为除以 √dk 只是随手做个归一化，换成除以 dk 也差不多',
-        why: '未从概率论方差叠加的角度推导点积分布。',
-        correction: '板书现场三行推导：独立同分布随机变量和的方差等于 dk，标准差为 √dk，所以必须除 √dk 才能把方差拉回 1。',
-      },
-    ],
-    openingHooks: [
-      {
-        id: 'th1',
-        type: 'case',
-        title: '一句歧义句秒懂 Attention：“动物没有过马路，因为它太累/太宽了”',
-        script: '只换句尾一个形容词（tired vs wide），人脑瞬间把“它”分别绑定到“动物”或“马路”。问学生：传统固定词向量怎么可能同时表达这两种指向？引出动态上下文加权。',
-        questionChain: [
-          '如果每个词必须动态去“查”全句里谁和自己最相关，应该设计怎样的查询机制？',
-          '为什么不直接用 X·Xᵀ，而要拆成独立可学习的 Q、K、V 三个投影矩阵？',
-        ],
-      },
-    ],
-    quizItems: [
-      {
-        id: 'tq1',
-        tier: 'standard',
-        targetConcept: '维度与矩阵形状追踪',
-        question: '设批大小 B=2，序列长 N=128，d_model=512，头数 h=8。写出单个头内 Q·Kᵀ 矩阵的精确维度。',
-        answer: '[2, 8, 128, 128]（单头为 [128, 128]），每头特征维 dk = 512 / 8 = 64。',
-        analysis: '注意 Q·Kᵀ 的空间大小只与序列长度平方 N² 成正比，与 dk 无关。',
-      },
-    ],
-  },
-]
+  ],
+}
+
+export const PRESET_LESSONS: LessonPrepPackage[] = [DEFAULT_STARTER_LESSON]
+
+const templateCache = new Map<string, LessonPrepPackage>()
+
+/** 读取 public/templates/index.json 外置模板目录（单文件 file:// 模式优雅降级为空数组） */
+export async function fetchExternalTemplateIndex(): Promise<ExternalTemplateEntry[]> {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    return []
+  }
+  try {
+    const res = await fetch('./templates/index.json', { cache: 'no-cache' })
+    if (!res.ok) return []
+    const data = (await res.json()) as { templates?: ExternalTemplateEntry[] }
+    return Array.isArray(data.templates) ? data.templates : []
+  } catch {
+    return []
+  }
+}
+
+/** 按需懒加载单个学科模板 JSON，不占首屏加载体积 */
+export async function loadExternalTemplate(entry: ExternalTemplateEntry): Promise<LessonPrepPackage> {
+  const cached = templateCache.get(entry.id)
+  if (cached) return cached
+  const res = await fetch(`./templates/${entry.file}`)
+  if (!res.ok) {
+    throw new Error(`加载模板《${entry.title}》失败（HTTP ${res.status}）`)
+  }
+  const pkg = (await res.json()) as LessonPrepPackage
+  templateCache.set(entry.id, pkg)
+  return pkg
+}

@@ -1,5 +1,5 @@
 import { normalizeAcademicText } from './markdownFormula'
-import { ACADEMIC_THEMES, type AcademicTheme } from './themes'
+import { ACADEMIC_THEMES, NODE_COLOR_SPECS, type AcademicTheme } from './themes'
 import {
   SLIDE_H,
   SLIDE_W,
@@ -236,13 +236,26 @@ function getEmphasisAccent(node: DiagramNode, theme: AcademicTheme): {
   soft: string
   tagText: string
   border: string
+  hasCustomColor: boolean
 } {
+  if (node.color && node.color !== 'auto' && theme.id !== 'mono_print') {
+    const spec = NODE_COLOR_SPECS[node.color]
+    const mode = theme.isDark ? spec.dark : spec.light
+    return {
+      bar: mode.bar,
+      soft: mode.soft,
+      tagText: mode.text,
+      border: mode.border,
+      hasCustomColor: true,
+    }
+  }
   if (node.emphasis === 'warning') {
     return {
       bar: theme.warning,
       soft: theme.warningSoft,
       tagText: theme.warningText,
       border: theme.warning,
+      hasCustomColor: false,
     }
   }
   if (node.emphasis === 'key') {
@@ -251,6 +264,7 @@ function getEmphasisAccent(node: DiagramNode, theme: AcademicTheme): {
       soft: theme.accentSoft,
       tagText: theme.accent,
       border: theme.accent,
+      hasCustomColor: false,
     }
   }
   return {
@@ -258,14 +272,51 @@ function getEmphasisAccent(node: DiagramNode, theme: AcademicTheme): {
     soft: theme.primarySoft,
     tagText: theme.isDark ? theme.primary : theme.primary,
     border: theme.border,
+    hasCustomColor: false,
   }
+}
+
+function hasCustomMaskFields(node: DiagramNode): boolean {
+  return Boolean(node.maskedFields && node.maskedFields.length > 0)
+}
+
+/** 判断某卡片是否处于「整卡正文挖空」状态 */
+function isWholeCardMasked(node: DiagramNode, opts: LayoutOptions): boolean {
+  if (!opts.maskMode) return false
+  const wholeKey = `${node.id}::all`
+  if (opts.revealedIds?.has(wholeKey) || opts.revealedIds?.has(node.id)) return false
+  if (hasCustomMaskFields(node)) {
+    return node.maskedFields!.includes('all')
+  }
+  return Boolean(node.masked)
+}
+
+/**
+ * 判断卡片内某个精确子项（如 'formula' | 'conclusion' | 'point.0'）是否应挖空。
+ * - 若老师手动配置了 maskedFields，只挖空选中的精确位置；
+ * - 若未配 maskedFields 且 legacyDefault 为 true，则跟随整卡 masked 开关。
+ */
+function isSlotMasked(
+  node: DiagramNode,
+  slot: string,
+  opts: LayoutOptions,
+  legacyDefault = false,
+): boolean {
+  if (!opts.maskMode) return false
+  const maskKey = `${node.id}::${slot}`
+  if (opts.revealedIds?.has(maskKey) || opts.revealedIds?.has(node.id)) return false
+  if (hasCustomMaskFields(node)) {
+    return node.maskedFields!.includes('all') || node.maskedFields!.includes(slot)
+  }
+  return legacyDefault && Boolean(node.masked)
 }
 
 function isNodeMasked(node: DiagramNode, opts: LayoutOptions): boolean {
   if (!opts.maskMode) return false
-  if (!node.masked) return false
-  if (opts.revealedIds?.has(node.id)) return false
-  return true
+  if (hasCustomMaskFields(node)) {
+    return node.maskedFields!.some((slot) => isSlotMasked(node, slot, opts))
+  }
+  return isWholeCardMasked(node, opts)
 }
 
 /** 渲染单张结构化学术节点卡片（公共积木，确保所有图型视觉语言高度统一） */
@@ -280,6 +331,7 @@ function renderAcademicCard(
   extra?: { indexNumber?: number; stripePosition?: 'top' | 'left' },
 ): void {
   const emp = getEmphasisAccent(node, theme)
+  const wholeMasked = isWholeCardMasked(node, opts)
   const masked = isNodeMasked(node, opts)
   const stripe = extra?.stripePosition ?? 'top'
   const padX = 0.16
@@ -294,6 +346,7 @@ function renderAcademicCard(
     masked,
   })
 
+  const highlightBorder = emp.hasCustomColor || node.emphasis !== 'normal'
   // 卡片主底板
   primitives.push({
     kind: 'rect',
@@ -305,8 +358,8 @@ function renderAcademicCard(
     h: box.h,
     radius: 0.08,
     fill: theme.surface,
-    stroke: node.emphasis === 'normal' ? theme.border : emp.border,
-    strokeWidth: node.emphasis === 'normal' ? 0.9 : 1.35,
+    stroke: highlightBorder ? emp.border : theme.border,
+    strokeWidth: highlightBorder ? 1.35 : 0.9,
   })
 
   // 强调色带（顶部或左侧极简几何线；按 R2 实证强制纯直角 rect，防 roundRect 细条畸形）
@@ -422,11 +475,12 @@ function renderAcademicCard(
   const bodyTopY = curY
   const remainH = box.y + box.h - bodyTopY - 0.1
 
-  if (masked) {
+  if (wholeMasked) {
     primitives.push({
       kind: 'mask',
       id: nextId('mask'),
       nodeId: node.id,
+      maskKey: `${node.id}::all`,
       x: innerX,
       y: bodyTopY,
       w: innerW,
@@ -437,42 +491,58 @@ function renderAcademicCard(
     return
   }
 
-  // 公式栏（若有）
+  // 公式栏（若有，支持单独精确挖空 'formula'）
   if (node.formula && remainH > 0.35) {
     const formulaFs = 9.5 * scale
-    const fLines = wrapText(node.formula, innerW - 0.18, formulaFs)
+    const fLines = wrapText(normalizeAcademicText(node.formula), innerW - 0.18, formulaFs)
     const fh = Math.min(remainH * 0.42, fLines.length * lineHeightIn(formulaFs, 1.25) + 0.1)
-    primitives.push({
-      kind: 'rect',
-      id: nextId('formula_bg'),
-      nodeId: node.id,
-      fieldKey: `node.${node.id}.formula`,
-      x: innerX,
-      y: curY,
-      w: innerW,
-      h: fh,
-      radius: 0.04,
-      fill: theme.surfaceAlt,
-      stroke: theme.border,
-      strokeWidth: 0.5,
-    })
-    addText(primitives, {
-      x: innerX + 0.08,
-      y: curY + 0.02,
-      w: innerW - 0.16,
-      h: fh - 0.04,
-      text: node.formula,
-      fontSize: formulaFs,
-      bold: true,
-      mono: true,
-      color: theme.isDark ? theme.primary : theme.primary,
-      align: 'center',
-      valign: 'middle',
-      lineSpacing: 1.2,
-      nodeId: node.id,
-      fieldKey: `node.${node.id}.formula`,
-      maxLines: 2,
-    })
+    if (isSlotMasked(node, 'formula', opts)) {
+      primitives.push({
+        kind: 'mask',
+        id: nextId('mask_formula'),
+        nodeId: node.id,
+        maskKey: `${node.id}::formula`,
+        fieldKey: `node.${node.id}.formula`,
+        x: innerX,
+        y: curY,
+        w: innerW,
+        h: Math.max(0.28, fh),
+        radius: 0.05,
+        label: '公式挖空 · 点击揭示',
+      })
+    } else {
+      primitives.push({
+        kind: 'rect',
+        id: nextId('formula_bg'),
+        nodeId: node.id,
+        fieldKey: `node.${node.id}.formula`,
+        x: innerX,
+        y: curY,
+        w: innerW,
+        h: fh,
+        radius: 0.04,
+        fill: theme.surfaceAlt,
+        stroke: theme.border,
+        strokeWidth: 0.5,
+      })
+      addText(primitives, {
+        x: innerX + 0.08,
+        y: curY + 0.02,
+        w: innerW - 0.16,
+        h: fh - 0.04,
+        text: node.formula,
+        fontSize: formulaFs,
+        bold: true,
+        mono: true,
+        color: theme.isDark ? theme.primary : theme.primary,
+        align: 'center',
+        valign: 'middle',
+        lineSpacing: 1.2,
+        nodeId: node.id,
+        fieldKey: `node.${node.id}.formula`,
+        maxLines: 2,
+      })
+    }
     curY += fh + 0.07
   }
 
@@ -495,13 +565,14 @@ function renderAcademicCard(
     curY += sh + 0.05
   }
 
-  // 分点要点列表
+  // 分点要点列表（支持单条要点精确挖空 'point.0' / 'point.1'...）
   const bodyFs = 10 * scale
   const bottomLimit = box.y + box.h - 0.08
   node.points.forEach((pt, pIdx) => {
     const avail = bottomLimit - curY
     if (avail < lineHeightIn(bodyFs, 1.2)) return
     const maxLines = Math.max(1, Math.floor(avail / lineHeightIn(bodyFs, 1.32)))
+    const slot = `point.${pIdx}`
     // 极简几何圆点
     primitives.push({
       kind: 'circle',
@@ -512,19 +583,38 @@ function renderAcademicCard(
       r: 0.028,
       fill: emp.bar,
     })
-    const ph = addText(primitives, {
-      x: innerX + 0.13,
-      y: curY,
-      w: innerW - 0.13,
-      text: pt,
-      fontSize: bodyFs,
-      color: theme.textSecondary,
-      lineSpacing: 1.3,
-      nodeId: node.id,
-      fieldKey: `node.${node.id}.point.${pIdx}`,
-      maxLines,
-    })
-    curY += ph + 0.045
+    if (isSlotMasked(node, slot, opts)) {
+      const estLines = Math.min(maxLines, wrapText(normalizeAcademicText(pt), innerW - 0.13, bodyFs).length)
+      const mh = Math.max(0.24, estLines * lineHeightIn(bodyFs, 1.3) + 0.04)
+      primitives.push({
+        kind: 'mask',
+        id: nextId('mask_pt'),
+        nodeId: node.id,
+        maskKey: `${node.id}::${slot}`,
+        fieldKey: `node.${node.id}.point.${pIdx}`,
+        x: innerX + 0.13,
+        y: curY - 0.01,
+        w: innerW - 0.13,
+        h: Math.min(avail, mh),
+        radius: 0.04,
+        label: `要点 ${pIdx + 1} 挖空 · 点击揭示`,
+      })
+      curY += Math.min(avail, mh) + 0.045
+    } else {
+      const ph = addText(primitives, {
+        x: innerX + 0.13,
+        y: curY,
+        w: innerW - 0.13,
+        text: pt,
+        fontSize: bodyFs,
+        color: theme.textSecondary,
+        lineSpacing: 1.3,
+        nodeId: node.id,
+        fieldKey: `node.${node.id}.point.${pIdx}`,
+        maxLines,
+      })
+      curY += ph + 0.045
+    }
   })
 }
 
@@ -1266,7 +1356,7 @@ function layoutCompareMatrix(
       masked,
     })
 
-    const isAccentCol = node.emphasis !== 'normal'
+      const isAccentCol = emp.hasCustomColor || node.emphasis !== 'normal'
     primitives.push({
       kind: 'rect',
       id: nextId('mtx_col_hdr'),
@@ -1355,7 +1445,6 @@ function layoutCompareMatrix(
     // 各列数据单元
     nodes.forEach((node, cIdx) => {
       const cx = MARGIN_X + dimColW + colGap + cIdx * (colW + colGap)
-      const masked = isNodeMasked(node, opts)
 
       let cellText = '—'
       let cellPointIdx = rIdx
@@ -1389,11 +1478,14 @@ function layoutCompareMatrix(
         strokeWidth: 0.7,
       })
 
-      if (masked) {
+      const cellSlot = `point.${cellPointIdx}`
+      const cellMasked = isSlotMasked(node, cellSlot, opts, true)
+      if (cellMasked) {
         primitives.push({
           kind: 'mask',
           id: nextId('mtx_mask'),
           nodeId: node.id,
+          maskKey: `${node.id}::${cellSlot}`,
           fieldKey: cellFieldKey,
           x: cx + 0.08,
           y: ry + 0.1,
@@ -1761,6 +1853,23 @@ function getReasoningPalette(node: DiagramNode, theme: AcademicTheme): Reasoning
     }
   }
 
+  // 若用户单独为该卡片/分支指定了专属色板，优先使用单卡自选色！
+  if (node.color && node.color !== 'auto') {
+    const spec = NODE_COLOR_SPECS[node.color]
+    const mode = theme.isDark ? spec.dark : spec.light
+    return {
+      headBg: mode.soft,
+      headBorder: mode.border,
+      headText: mode.text,
+      midNeutralBg: theme.isDark ? '#1F2937' : '#F1F3F5',
+      midNeutralText: theme.isDark ? '#E2E8F0' : '#1E293B',
+      midTintBg: mode.tint,
+      midTintText: mode.text,
+      finalBg: mode.finalBg,
+      finalText: mode.finalText,
+    }
+  }
+
   if (theme.isDark) {
     if (node.emphasis === 'warning') {
       return {
@@ -1872,27 +1981,30 @@ function layoutReasoningTree(
   const innerW = CONTENT_W - padX * 2
   const n = branches.length
 
-  // 解析每条分支的纵向步骤列表（保留精准 fieldKey 映射）：[分支假设头, ...中间推理步, 终局结论框]
+  // 解析每条分支的纵向步骤列表（保留精准 fieldKey + 挖空 slot 映射）：[分支假设头, ...中间推理步, 终局结论框]
   const branchSteps = branches.map((node) => {
-    const rawMid: Array<{ text: string; fieldKey: string }> = []
+    const rawMid: Array<{ text: string; fieldKey: string; slot: string }> = []
     if (node.formula) {
-      rawMid.push({ text: node.formula, fieldKey: `node.${node.id}.formula` })
+      rawMid.push({ text: node.formula, fieldKey: `node.${node.id}.formula`, slot: 'formula' })
     }
     node.points.forEach((pt, idx) => {
-      rawMid.push({ text: pt, fieldKey: `node.${node.id}.point.${idx}` })
+      rawMid.push({ text: pt, fieldKey: `node.${node.id}.point.${idx}`, slot: `point.${idx}` })
     })
 
     let conclusionText = node.conclusion?.trim() || ''
     let conclusionKey = `node.${node.id}.conclusion`
+    let conclusionSlot = 'conclusion'
     let intermediates = rawMid
     if (!conclusionText && rawMid.length >= 2) {
       const last = rawMid[rawMid.length - 1]
       conclusionText = last.text
       conclusionKey = last.fieldKey
+      conclusionSlot = last.slot
       intermediates = rawMid.slice(0, -1)
     } else if (!conclusionText && rawMid.length === 1) {
       conclusionText = rawMid[0].text
       conclusionKey = rawMid[0].fieldKey
+      conclusionSlot = rawMid[0].slot
       intermediates = []
     }
     if (intermediates.length > 4) {
@@ -1904,6 +2016,7 @@ function layoutReasoningTree(
       intermediates,
       conclusion: conclusionText || '得出结论',
       conclusionKey,
+      conclusionSlot,
     }
   })
 
@@ -1993,7 +2106,7 @@ function layoutReasoningTree(
   const scale = Math.min(baseScale, n >= 4 ? 0.88 : maxDepth >= 5 ? 0.9 : 1.0)
 
   branchSteps.forEach((branch, colIdx) => {
-    const { node, head, intermediates, conclusion, conclusionKey } = branch
+    const { node, head, intermediates, conclusion, conclusionKey, conclusionSlot } = branch
     const pal = getReasoningPalette(node, theme)
     const cx = startColsX + colIdx * (colW + colGap)
     const centerX = cx + colW / 2
@@ -2032,6 +2145,7 @@ function layoutReasoningTree(
       stepIdx: number,
       text: string,
       fieldKey: string,
+      maskSlot: string,
       style: {
         fill: string
         stroke?: string
@@ -2064,13 +2178,14 @@ function layoutReasoningTree(
           kind: 'mask',
           id: nextId('rt_mask'),
           nodeId: node.id,
+          maskKey: `${node.id}::${maskSlot}`,
           fieldKey,
           x: cx,
           y,
           w: colW,
           h: boxH,
           radius: 0.1,
-          label: '课堂提问 · 点击揭示推理结论',
+          label: '课堂提问 · 点击揭示',
         })
         return
       }
@@ -2109,7 +2224,7 @@ function layoutReasoningTree(
     }
 
     // 1. 分支假设头（浅语义底 + 语义边框 + 语义粗字）
-    drawStepBox(0, head, `node.${node.id}.title`, {
+    drawStepBox(0, head, `node.${node.id}.title`, 'title', {
       fill: pal.headBg,
       stroke: pal.headBorder,
       strokeWidth: 1.5,
@@ -2118,13 +2233,14 @@ function layoutReasoningTree(
       fontSize: 13.5 * scale,
     })
 
-    // 2. 中间推理步骤（前段极简浅灰底，临门一脚转淡语义底色）
+    // 2. 中间推理步骤（精确支持单独勾选某一步挖空）
     intermediates.forEach((stepItem, i) => {
       const isLastMid = i === intermediates.length - 1 && intermediates.length >= 2
       drawStepBox(
         i + 1,
         stepItem.text,
         stepItem.fieldKey,
+        stepItem.slot,
         isLastMid
           ? {
               fill: pal.midTintBg,
@@ -2138,22 +2254,23 @@ function layoutReasoningTree(
               bold: false,
               fontSize: 11.5 * scale,
             },
-        masked && isLastMid,
+        isSlotMasked(node, stepItem.slot, opts, isLastMid),
       )
     })
 
-    // 3. 终局结论框（实心高饱和语义色 + 纯白加粗居中字；挖空模式自动遮罩提问！）
+    // 3. 终局结论框（精确支持单独挖空结论框）
     drawStepBox(
       1 + intermediates.length,
       conclusion,
       conclusionKey,
+      conclusionSlot,
       {
         fill: pal.finalBg,
         color: pal.finalText,
         bold: true,
         fontSize: 13.5 * scale,
       },
-      masked,
+      isSlotMasked(node, conclusionSlot, opts, true),
     )
   })
 
@@ -2206,18 +2323,18 @@ function layoutXmindRight(
     maxLines: 3,
   })
 
-  // 汇总每条分支的右侧子项（公式 + 要点 + 结论）
+  // 汇总每条分支的右侧子项（公式 + 要点 + 结论，带 slot 支持精确单条挖空）
   const branchItems = nodes.map((node) => {
-    const items: Array<{ text: string; fieldKey: string; isFinal?: boolean; isFormula?: boolean }> = []
-    if (node.formula) items.push({ text: node.formula, fieldKey: `node.${node.id}.formula`, isFormula: true })
+    const items: Array<{ text: string; fieldKey: string; slot: string; isFinal?: boolean; isFormula?: boolean }> = []
+    if (node.formula) items.push({ text: node.formula, fieldKey: `node.${node.id}.formula`, slot: 'formula', isFormula: true })
     node.points.slice(0, 4).forEach((pt, i) => {
-      items.push({ text: pt, fieldKey: `node.${node.id}.point.${i}` })
+      items.push({ text: pt, fieldKey: `node.${node.id}.point.${i}`, slot: `point.${i}` })
     })
     if (node.conclusion?.trim()) {
-      items.push({ text: node.conclusion.trim(), fieldKey: `node.${node.id}.conclusion`, isFinal: true })
+      items.push({ text: node.conclusion.trim(), fieldKey: `node.${node.id}.conclusion`, slot: 'conclusion', isFinal: true })
     }
     if (items.length === 0) {
-      items.push({ text: '点击补充子要点', fieldKey: `node.${node.id}.point.0` })
+      items.push({ text: '点击补充子要点', fieldKey: `node.${node.id}.point.0`, slot: 'point.0' })
     }
     return { node, items }
   })
@@ -2330,7 +2447,8 @@ function layoutXmindRight(
       strokeWidth: 1.3,
     })
 
-    if (masked) {
+    const wholeMasked = isWholeCardMasked(node, opts)
+    if (wholeMasked) {
       primitives.push({
         kind: 'line',
         id: nextId('xr_mask_line'),
@@ -2346,6 +2464,7 @@ function layoutXmindRight(
         kind: 'mask',
         id: nextId('xr_mask'),
         nodeId: node.id,
+        maskKey: `${node.id}::all`,
         x: leafX,
         y: curY,
         w: leafW,
@@ -2382,6 +2501,23 @@ function layoutXmindRight(
           stroke: pal.headBorder,
           strokeWidth: 1.15,
         })
+
+        if (isSlotMasked(node, leaf.slot, opts)) {
+          primitives.push({
+            kind: 'mask',
+            id: nextId('xr_leaf_mask'),
+            nodeId: node.id,
+            maskKey: `${node.id}::${leaf.slot}`,
+            fieldKey: leaf.fieldKey,
+            x: leafX,
+            y: ly,
+            w: leafW,
+            h: leafH,
+            radius: 0.06,
+            label: '点击揭示此条内容',
+          })
+          return
+        }
 
         primitives.push({
           kind: 'rect',
@@ -2573,21 +2709,21 @@ function layoutXmindOrg(
       maxLines: 2,
     })
 
-    // 二级树形缩进子项
-    const children: Array<{ text: string; fieldKey: string; isFinal?: boolean; isFormula?: boolean }> = []
-    if (node.formula) children.push({ text: node.formula, fieldKey: `node.${node.id}.formula`, isFormula: true })
+    // 二级树形缩进子项（支持单条精确挖空）
+    const children: Array<{ text: string; fieldKey: string; slot: string; isFinal?: boolean; isFormula?: boolean }> = []
+    if (node.formula) children.push({ text: node.formula, fieldKey: `node.${node.id}.formula`, slot: 'formula', isFormula: true })
     node.points.slice(0, 4).forEach((pt, pIdx) => {
-      children.push({ text: pt, fieldKey: `node.${node.id}.point.${pIdx}` })
+      children.push({ text: pt, fieldKey: `node.${node.id}.point.${pIdx}`, slot: `point.${pIdx}` })
     })
     if (node.conclusion?.trim()) {
-      children.push({ text: node.conclusion.trim(), fieldKey: `node.${node.id}.conclusion`, isFinal: true })
+      children.push({ text: node.conclusion.trim(), fieldKey: `node.${node.id}.conclusion`, slot: 'conclusion', isFinal: true })
     }
 
     const trunkX = cx + 0.16
     const itemX = trunkX + 0.2
     const itemW = colW - 0.36
 
-    if (masked) {
+    if (isWholeCardMasked(node, opts)) {
       primitives.push({
         kind: 'line',
         id: nextId('org_m_stem'),
@@ -2603,6 +2739,7 @@ function layoutXmindOrg(
         kind: 'mask',
         id: nextId('org_mask'),
         nodeId: node.id,
+        maskKey: `${node.id}::all`,
         x: itemX,
         y: childrenTopY,
         w: itemW,
@@ -2645,6 +2782,23 @@ function layoutXmindOrg(
         stroke: pal.headBorder,
         strokeWidth: 1.25,
       })
+
+      if (isSlotMasked(node, child.slot, opts)) {
+        primitives.push({
+          kind: 'mask',
+          id: nextId('org_child_mask'),
+          nodeId: node.id,
+          maskKey: `${node.id}::${child.slot}`,
+          fieldKey: child.fieldKey,
+          x: itemX,
+          y: iy,
+          w: itemW,
+          h: itemH,
+          radius: 0.07,
+          label: '点击揭示',
+        })
+        return
+      }
 
       primitives.push({
         kind: 'rect',
@@ -2701,11 +2855,32 @@ function layoutFishbone(
   const headX = SLIDE_W - MARGIN_X - headW
   const headY = spineY - headH / 2
 
-  // 鱼尾装饰小横杠 + 主脊柱粗箭头指向右侧「核心结果鱼头」
+  // 鱼尾双斜翼 + 主脊柱粗箭头指向右侧「核心结果鱼头」
+  const tailX = MARGIN_X + 0.24
+  primitives.push({
+    kind: 'line',
+    id: nextId('fb_tail_top'),
+    x1: MARGIN_X,
+    y1: spineY - 0.34,
+    x2: tailX,
+    y2: spineY,
+    stroke: theme.primary,
+    strokeWidth: 2.2,
+  })
+  primitives.push({
+    kind: 'line',
+    id: nextId('fb_tail_bot'),
+    x1: MARGIN_X,
+    y1: spineY + 0.34,
+    x2: tailX,
+    y2: spineY,
+    stroke: theme.primary,
+    strokeWidth: 2.2,
+  })
   primitives.push({
     kind: 'line',
     id: nextId('fb_spine'),
-    x1: MARGIN_X + 0.08,
+    x1: tailX,
     y1: spineY,
     x2: headX - 0.06,
     y2: spineY,
@@ -2714,7 +2889,7 @@ function layoutFishbone(
     arrowEnd: true,
   })
 
-  // 右侧结果鱼头大框
+  // 右侧结果鱼头大框（带左侧高光竖条增强层次）
   primitives.push({
     kind: 'rect',
     id: nextId('fb_head'),
@@ -2726,10 +2901,19 @@ function layoutFishbone(
     radius: 0.16,
     fill: theme.primary,
   })
+  primitives.push({
+    kind: 'rect',
+    id: nextId('fb_head_accent'),
+    x: headX + 0.12,
+    y: headY + 0.2,
+    w: 0.055,
+    h: headH - 0.4,
+    fill: theme.accent,
+  })
   addText(primitives, {
-    x: headX + 0.16,
+    x: headX + 0.26,
     y: headY + 0.12,
-    w: headW - 0.32,
+    w: headW - 0.42,
     h: headH - 0.24,
     text: diagram.rootConcept || diagram.title,
     fontSize: 13.5 * baseScale,
@@ -2742,14 +2926,14 @@ function layoutFishbone(
     maxLines: 4,
   })
 
-  // 上下交替排列鱼骨归因卡片（最多上 3 下 3）
+  // 上下交替排列鱼骨归因卡片（支持自由拖动卡片位置，鱼骨斜刺动态跟随！）
   const topNodes = nodes.filter((_, i) => i % 2 === 0)
   const botNodes = nodes.filter((_, i) => i % 2 === 1)
-  const boneAreaW = headX - MARGIN_X - 0.36
+  const boneAreaW = headX - (MARGIN_X + 0.3) - 0.32
   const maxPerRow = Math.max(topNodes.length, botNodes.length, 1)
   const colGap = 0.22
-  const cardW = Math.min(3.15, (boneAreaW - colGap * (maxPerRow - 1)) / maxPerRow)
-  const cardH = (CONTENT_H - 0.72) / 2 // 约 2.5 in
+  const cardW = Math.min(3.1, (boneAreaW - colGap * (maxPerRow - 1)) / maxPerRow)
+  const cardH = (CONTENT_H - 0.72) / 2
 
   let scale = baseScale
   while (scale > 0.72) {
@@ -2761,33 +2945,37 @@ function layoutFishbone(
   const drawRow = (rowNodes: DiagramNode[], isTop: boolean) => {
     const offsetX = isTop ? 0 : Math.min(0.32, boneAreaW * 0.04)
     const rowSpan = rowNodes.length * cardW + Math.max(0, rowNodes.length - 1) * colGap
-    const startX = MARGIN_X + offsetX + Math.max(0, (boneAreaW - offsetX - rowSpan) / 2)
-    const cy = isTop ? CONTENT_TOP + 0.04 : spineY + 0.34
+    const startX = MARGIN_X + 0.3 + offsetX + Math.max(0, (boneAreaW - offsetX - rowSpan) / 2)
+    const baseCy = isTop ? CONTENT_TOP + 0.04 : spineY + 0.34
 
     rowNodes.forEach((node, idx) => {
       const emp = getEmphasisAccent(node, theme)
-      const cx = startX + idx * (cardW + colGap)
-      const cardAttachX = cx + cardW * 0.62
-      const spineAttachX = Math.min(headX - 0.22, cardAttachX + 0.36)
+      const baseCx = startX + idx * (cardW + colGap)
+      const cx = Math.max(0.24, Math.min(SLIDE_W - cardW - 0.24, baseCx + (node.offsetX ?? 0)))
+      const cy = Math.max(1.22, Math.min(CONTENT_BOTTOM - cardH, baseCy + (node.offsetY ?? 0)))
 
-      // 经典斜向鱼骨支线（从归因卡斜指向右侧脊柱！）
+      const cardMidY = cy + cardH / 2
+      const aboveSpine = cardMidY <= spineY
+      const cardAttachX = Math.max(MARGIN_X + 0.35, Math.min(headX - 0.45, cx + cardW * 0.62))
+      const spineAttachX = Math.max(tailX + 0.18, Math.min(headX - 0.2, cardAttachX + 0.34))
+
+      // 经典斜向鱼骨支线（动态连接拖动后的归因卡与主脊柱）
       primitives.push({
         kind: 'line',
         id: nextId('fb_rib'),
         x1: cardAttachX,
-        y1: isTop ? cy + cardH : cy,
+        y1: aboveSpine ? cy + cardH : cy,
         x2: spineAttachX,
         y2: spineY,
         stroke: emp.bar,
-        strokeWidth: 1.7,
+        strokeWidth: 1.75,
       })
       primitives.push({
         kind: 'circle',
         id: nextId('fb_joint'),
-        nodeId: node.id,
         cx: spineAttachX,
         cy: spineY,
-        r: 0.065,
+        r: 0.068,
         fill: emp.bar,
       })
 
@@ -2865,6 +3053,41 @@ export function buildVectorScene(
     case 'board_layout':
       finalScale = layoutBoardStructure(primitives, hitboxes, diagram, theme, opts, baseScale)
       break
+  }
+
+  // 通用自由拖拽偏移应用（fishbone 已在内部实现动态连线追踪，其余 8 图型在此安全夹紧平移）
+  if (opts.layout !== 'fishbone') {
+    const offsetMap = new Map<string, { dx: number; dy: number }>()
+    for (const node of diagram.nodes) {
+      if ((node.offsetX && Math.abs(node.offsetX) > 0.005) || (node.offsetY && Math.abs(node.offsetY) > 0.005)) {
+        const hb = hitboxes.find((h) => h.nodeId === node.id)
+        if (!hb) continue
+        const minDx = 0.2 - hb.x
+        const maxDx = SLIDE_W - 0.2 - (hb.x + hb.w)
+        const minDy = 1.2 - hb.y
+        const maxDy = CONTENT_BOTTOM - (hb.y + hb.h)
+        const dx = Math.max(minDx, Math.min(maxDx, node.offsetX ?? 0))
+        const dy = Math.max(minDy, Math.min(maxDy, node.offsetY ?? 0))
+        offsetMap.set(node.id, { dx, dy })
+        hb.x += dx
+        hb.y += dy
+      }
+    }
+    if (offsetMap.size > 0) {
+      for (const p of primitives) {
+        if ('nodeId' in p && p.nodeId) {
+          const off = offsetMap.get(p.nodeId)
+          if (!off) continue
+          if (p.kind === 'rect' || p.kind === 'text' || p.kind === 'mask') {
+            p.x += off.dx
+            p.y += off.dy
+          } else if (p.kind === 'circle') {
+            p.cx += off.dx
+            p.cy += off.dy
+          }
+        }
+      }
+    }
   }
 
   // 边界自检（确保 0 越界）

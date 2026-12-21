@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:html": "tsc -b && node scripts/build_portable_html.mjs",
+    "verify": "npx tsx scripts/verify_pptx.ts",
     "lint": "oxlint",
     "preview": "vite preview"
   },
@@ -27,6 +29,7 @@
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.16",
     "typescript": "~7.0.2",
-    "vite": "^8.4.3"
+    "vite": "^8.4.3",
+    "vite-plugin-singlefile": "^2.3.4"
   }
 }

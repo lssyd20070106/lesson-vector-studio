@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "description": "析课图谱 · ChalkGrid 外置学科模板清单（放入 JSON 文件并在此登记即可在界面按需加载，不增大主包体积）",
+  "templates": [
+    {
+      "id": "hs-physics-newton2",
+      "title": "牛顿第二定律与动力学建模",
+      "subject": "物理",
+      "stage": "high_school",
+      "category": "高中理科",
+      "layout": "board_layout",
+      "file": "high-school/physics-newton2.json"
+    },
+    {
+      "id": "hs-bio-respiration",
+      "title": "有氧呼吸与无氧呼吸机制辨析",
+      "subject": "生物",
+      "stage": "high_school",
+      "category": "高中理科",
+      "layout": "compare_matrix",
+      "file": "high-school/biology-respiration.json"
+    },
+    {
+      "id": "hs-history-indrev",
+      "title": "第一次工业革命的因果传导与世界格局",
+      "subject": "历史",
+      "stage": "high_school",
+      "category": "高中文科",
+      "layout": "fishbone",
+      "file": "high-school/history-industrial-rev.json"
+    },
+    {
+      "id": "uni-finance-dupont",
+      "title": "杜邦分析体系与 ROE 价值拆解",
+      "subject": "财务管理 / 会计学",
+      "stage": "university",
+      "category": "大学经管",
+      "layout": "xmind_right",
+      "file": "university/finance-dupont.json"
+    },
+    {
+      "id": "uni-cs-transformer",
+      "title": "Transformer 自注意力机制核心原理",
+      "subject": "深度学习 / AI 导论",
+      "stage": "university",
+      "category": "大学理工",
+      "layout": "logic_flow",
+      "file": "university/cs-transformer.json"
+    }
+  ]
+}

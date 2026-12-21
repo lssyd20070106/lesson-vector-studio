@@ -754,8 +754,10 @@ export async function generatePatchedPptxBytes(
   const theme = ACADEMIC_THEMES[effectiveThemeId]
   const scenes: VectorScene[] = []
 
-  // 若用户未手动标记任何挖空节点，双页/学案模式下智能自动遮罩关键/警示或后半节点
-  const hasExplicitMask = pkg.diagram.nodes.some((n) => n.masked)
+  // 若用户未手动标记任何整卡或精确局部挖空，双页/学案模式下智能自动遮罩关键/警示或后半节点
+  const hasExplicitMask = pkg.diagram.nodes.some(
+    (n) => n.masked || (n.maskedFields && n.maskedFields.length > 0),
+  )
   const diagramForMask = hasExplicitMask
     ? pkg.diagram
     : {

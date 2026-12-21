@@ -210,20 +210,51 @@ export interface FormulaSplitResult {
   formulas: SplitFormulaItem[]
 }
 
-/** 探测当前接口实时可用的模型列表（通过本地代理 GET /models） */
+function deriveModelsEndpoint(chatEndpoint: string): string {
+  const cleaned = chatEndpoint.trim().replace(/\/+$/, '')
+  if (cleaned.endsWith('/chat/completions')) {
+    return cleaned.slice(0, -'/chat/completions'.length) + '/models'
+  }
+  return cleaned.replace(/\/completions$/, '/models')
+}
+
+function shouldUseLocalProxy(): boolean {
+  if (typeof window === 'undefined') return false
+  const proto = window.location.protocol
+  const host = window.location.hostname
+  return (
+    (proto === 'http:' || proto === 'https:') &&
+    (host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.'))
+  )
+}
+
+/** 探测当前接口实时可用的模型列表（本地走代理，云端纯静态/单文件 HTML 自动直连上游接口） */
 export async function fetchProviderModels(config: AIConfig): Promise<string[]> {
   if (!config.endpoint.trim()) {
     throw new Error('请先填写接口地址（Endpoint）')
   }
-  const res = await fetch('/api/llm-proxy', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      action: 'list_models',
-      endpoint: config.endpoint.trim(),
-      apiKey: config.apiKey.trim(),
-    }),
-  })
+  let res: Response | null = null
+  if (shouldUseLocalProxy()) {
+    try {
+      const proxyRes = await fetch('/api/llm-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'list_models',
+          endpoint: config.endpoint.trim(),
+          apiKey: config.apiKey.trim(),
+        }),
+      })
+      if (proxyRes.status !== 404) res = proxyRes
+    } catch {
+      // 回落直连
+    }
+  }
+  if (!res) {
+    const headers: Record<string, string> = {}
+    if (config.apiKey.trim()) headers.Authorization = `Bearer ${config.apiKey.trim()}`
+    res = await fetch(deriveModelsEndpoint(config.endpoint), { method: 'GET', headers })
+  }
   if (!res.ok) {
     const txt = await res.text()
     throw new Error(`拉取模型列表失败 (HTTP ${res.status})：${txt.slice(0, 160)}`)
@@ -537,16 +568,34 @@ async function callOpenAICompatChat(
     payload.temperature = 0.3
   }
 
-  const res = await fetch('/api/llm-proxy', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      action: 'chat',
-      endpoint: config.endpoint.trim(),
-      apiKey: config.apiKey.trim(),
-      payload,
-    }),
-  })
+  let res: Response | null = null
+  if (shouldUseLocalProxy()) {
+    try {
+      const proxyRes = await fetch('/api/llm-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'chat',
+          endpoint: config.endpoint.trim(),
+          apiKey: config.apiKey.trim(),
+          payload,
+        }),
+      })
+      if (proxyRes.status !== 404) res = proxyRes
+    } catch {
+      // 纯静态站点/离线单文件 HTML 自动回落直连上游 API
+    }
+  }
+
+  if (!res) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (config.apiKey.trim()) headers.Authorization = `Bearer ${config.apiKey.trim()}`
+    res = await fetch(config.endpoint.trim(), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    })
+  }
 
   if (!res.ok) {
     const errText = await res.text()

@@ -21,7 +21,6 @@ import {
 } from 'lucide-react'
 import { VectorCanvas } from './VectorCanvas'
 import { parseMarkdownOutlineToLesson } from '../engine/markdownFormula'
-import { extractPdfText } from '../services/pdfService'
 import {
   buildCopyableExternalPrompt,
   buildCopyableFormulaSplitPrompt,
@@ -178,6 +177,7 @@ export function PrepWorkbench({
     setPdfLoading(true)
     setErrorMsg(null)
     try {
+      const { extractPdfText } = await import('../services/pdfService')
       const res = await extractPdfText(file, pdfPageRange)
       setSourceText(res.text)
       setPdfMeta(

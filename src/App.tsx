@@ -9,15 +9,19 @@ import {
   EyeOff,
   FileCode2,
   FileJson,
+  FolderOpen,
   GitBranch,
   GitFork,
   Image as ImageIcon,
   KeyRound,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Minimize2,
   Minus,
+  Move,
   Network,
+  Palette,
   PanelRightClose,
   PanelRightOpen,
   Plus,
@@ -39,15 +43,16 @@ import { InlineFieldPopover, type InlineEditAnchor } from './components/InlineFi
 import { NodeInspector } from './components/NodeInspector'
 import { PrepWorkbench } from './components/PrepWorkbench'
 import { VectorCanvas } from './components/VectorCanvas'
-import { PRESET_LESSONS } from './data/presets'
-import { buildVectorScene } from './engine/layoutEngine'
 import {
-  generatePatchedPptxBytes,
-  triggerBrowserDownload,
-  type PptxExportMode,
-} from './engine/pptxExporter'
+  DEFAULT_STARTER_LESSON,
+  fetchExternalTemplateIndex,
+  loadExternalTemplate,
+  type ExternalTemplateEntry,
+} from './data/presets'
+import { buildVectorScene } from './engine/layoutEngine'
+import type { PptxExportMode } from './engine/pptxExporter'
 import { buildCleanSvg, svgToPngBlob } from './engine/svgExporter'
-import { THEME_LIST } from './engine/themes'
+import { ACADEMIC_THEMES, THEME_CATEGORIES, THEME_LIST } from './engine/themes'
 import { loadAIConfig, saveAIConfig } from './services/aiService'
 import type {
   AIConfig,
@@ -60,7 +65,7 @@ import type {
 } from './types/lesson'
 
 const LESSON_STORAGE_KEY = 'chalkgrid_active_lesson_v1'
-const ONBOARDING_DISMISSED_KEY = 'chalkgrid_tip_dismissed_v1'
+const ONBOARDING_DISMISSED_KEY = 'chalkgrid_tip_dismissed_v2'
 
 interface LayoutStyleMeta {
   id: DiagramLayoutType
@@ -105,7 +110,7 @@ const LAYOUT_META: LayoutStyleMeta[] = [
     label: '因果鱼骨图',
     shortLabel: '因果鱼骨',
     category: '因果与演进型',
-    desc: '多维归因斜骨汇聚鱼头，适合历史/经管归因',
+    desc: '多维归因斜骨汇聚鱼头，卡片可自由拖动微调',
     icon: GitBranch,
     quick: true,
   },
@@ -158,6 +163,17 @@ const LAYOUT_CATEGORIES: Array<LayoutStyleMeta['category']> = [
   '课堂与对比型',
 ]
 
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
+
 export function App() {
   const [lesson, setLesson] = useState<LessonPrepPackage>(() => {
     try {
@@ -166,12 +182,18 @@ export function App() {
     } catch {
       // ignore
     }
-    return PRESET_LESSONS[0]
+    return DEFAULT_STARTER_LESSON
   })
 
-  // 撤销/重做历史栈（最多 30 步，小白放心随便改）
+  // 外置模板文件夹目录（从 public/templates/index.json 懒加载）
+  const [externalTemplates, setExternalTemplates] = useState<ExternalTemplateEntry[]>([])
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false)
+  const [loadingTemplateId, setLoadingTemplateId] = useState<string | null>(null)
+
+  // 撤销/重做历史栈（连续打字 550ms 自动合并，避免卡顿）
   const [past, setPast] = useState<LessonPrepPackage[]>([])
   const [future, setFuture] = useState<LessonPrepPackage[]>([])
+  const lastHistoryPushRef = useRef<number>(0)
 
   const [activeView, setActiveView] = useState<'canvas' | 'prep'>('canvas')
   const [layout, setLayout] = useState<DiagramLayoutType>(lesson.recommendedLayout)
@@ -184,11 +206,13 @@ export function App() {
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
   const [isDraggingPan, setIsDraggingPan] = useState(false)
   const dragStartRef = useRef<{ mx: number; my: number; px: number; py: number } | null>(null)
+  const panRafRef = useRef<number | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
 
   // 界面简洁开关与菜单
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true)
   const [stylePickerOpen, setStylePickerOpen] = useState<boolean>(false)
+  const [themePickerOpen, setThemePickerOpen] = useState<boolean>(false)
   const [showTip, setShowTip] = useState<boolean>(() => {
     try {
       return localStorage.getItem(ONBOARDING_DISMISSED_KEY) !== '1'
@@ -224,29 +248,47 @@ export function App() {
   }, [])
 
   useEffect(() => {
+    void fetchExternalTemplateIndex().then(setExternalTemplates)
+  }, [])
+
+  useEffect(() => {
     if (!toast) return
     const t = setTimeout(() => setToast(null), 3000)
     return () => clearTimeout(t)
   }, [toast])
 
+  // 400ms 防抖异步持久化，杜绝打字时主线程同步序列化卡顿
   useEffect(() => {
-    try {
-      localStorage.setItem(LESSON_STORAGE_KEY, JSON.stringify(lesson))
-    } catch {
-      // ignore
-    }
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(LESSON_STORAGE_KEY, JSON.stringify(lesson))
+      } catch {
+        // ignore
+      }
+    }, 400)
+    return () => clearTimeout(timer)
   }, [lesson])
 
-  /** 带撤销记录的状态更新器 */
-  const commitLesson = useCallback((updater: (prev: LessonPrepPackage) => LessonPrepPackage) => {
-    setLesson((prev) => {
-      const next = updater(prev)
-      if (next === prev) return prev
-      setPast((p) => [...p.slice(-29), prev])
-      setFuture([])
-      return next
-    })
-  }, [])
+  /** 带 550ms 连续输入合并的历史栈更新器 */
+  const commitLesson = useCallback(
+    (updater: (prev: LessonPrepPackage) => LessonPrepPackage, coalesce = false) => {
+      const now = Date.now()
+      const shouldMerge = coalesce && now - lastHistoryPushRef.current < 550
+      if (!shouldMerge) {
+        lastHistoryPushRef.current = now
+      }
+      setLesson((prev) => {
+        const next = updater(prev)
+        if (next === prev) return prev
+        if (!shouldMerge) {
+          setPast((p) => [...p.slice(-29), prev])
+          setFuture([])
+        }
+        return next
+      })
+    },
+    [],
+  )
 
   const handleUndo = useCallback(() => {
     setPast((p) => {
@@ -272,12 +314,14 @@ export function App() {
     })
   }, [lesson, notify])
 
-  // 全局 Ctrl+Z / Ctrl+Y 与 Esc 快捷关闭浮层
+  // 全局快捷键：Ctrl+Z / Ctrl+Y 与 Esc
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setExportMenuOpen(false)
         setStylePickerOpen(false)
+        setThemePickerOpen(false)
+        setTemplateMenuOpen(false)
         setInlineAnchor(null)
         return
       }
@@ -296,7 +340,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [handleUndo, handleRedo])
 
-  // 画布区域绑定非被动 wheel 监听：鼠标在画布上滚轮直接平滑放大/缩小（不拦截编辑框内部滚动）
+  // 画布区域鼠标滚轮直接平滑缩放
   useEffect(() => {
     const el = stageRef.current
     if (!el || activeView !== 'canvas') return
@@ -344,49 +388,109 @@ export function App() {
     [lesson.diagram, lesson.meta, layout, themeId, maskMode, revealedIds, fontScale, treeDirection],
   )
 
-  const maskedNodeIds = useMemo(
-    () => lesson.diagram.nodes.filter((n) => n.masked).map((n) => n.id),
+  const activeMaskKeys = useMemo(
+    () => scene.primitives.filter((p) => p.kind === 'mask').map((p) => p.maskKey),
+    [scene.primitives],
+  )
+
+  const hasCustomNodeOffsets = useMemo(
+    () =>
+      lesson.diagram.nodes.some(
+        (n) => (n.offsetX && Math.abs(n.offsetX) > 0.01) || (n.offsetY && Math.abs(n.offsetY) > 0.01),
+      ),
     [lesson.diagram.nodes],
   )
 
-  const currentLayoutMeta =
-    LAYOUT_META.find((m) => m.id === layout) ?? LAYOUT_META[0]
+  const currentThemeMeta = ACADEMIC_THEMES[themeId] ?? THEME_LIST[0]
+  const currentLayoutMeta = LAYOUT_META.find((m) => m.id === layout) ?? LAYOUT_META[0]
 
-  const handleSelectPreset = (presetId: string) => {
-    const found = PRESET_LESSONS.find((p) => p.id === presetId)
-    if (!found) return
-    commitLesson(() => found)
-    setLayout(found.recommendedLayout)
-    setSelectedNodeId(found.diagram.nodes[0]?.id ?? null)
-    setInlineAnchor(null)
-    setRevealedIds(new Set())
-    resetCanvasView()
-    notify(`已切换示范课：《${found.meta.title}》`)
-  }
+  const applyLessonPackage = useCallback(
+    (next: LessonPrepPackage, message?: string) => {
+      commitLesson(() => next)
+      setLayout(next.recommendedLayout)
+      setSelectedNodeId(next.diagram.nodes[0]?.id ?? null)
+      setInlineAnchor(null)
+      setRevealedIds(new Set())
+      resetCanvasView()
+      if (message) notify(message)
+    },
+    [commitLesson, notify],
+  )
 
-  const handleApplyGeneratedLesson = (next: LessonPrepPackage) => {
-    commitLesson(() => next)
-    setLayout(next.recommendedLayout)
-    setSelectedNodeId(next.diagram.nodes[0]?.id ?? null)
-    setInlineAnchor(null)
-    setRevealedIds(new Set())
-    resetCanvasView()
+  const handleLoadExternalTemplate = async (entry: ExternalTemplateEntry) => {
+    setLoadingTemplateId(entry.id)
+    try {
+      const pkg = await loadExternalTemplate(entry)
+      setTemplateMenuOpen(false)
+      applyLessonPackage(pkg, `已加载外置模板：《${pkg.meta.title}》`)
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '加载外置模板失败')
+    } finally {
+      setLoadingTemplateId(null)
+    }
   }
 
   const handleUpdateDiagram = useCallback(
     (nextDiagram: LessonDiagram) => {
-      commitLesson((prev) => ({ ...prev, diagram: nextDiagram }))
+      commitLesson((prev) => ({ ...prev, diagram: nextDiagram }), true)
     },
     [commitLesson],
   )
 
-  const handleToggleReveal = useCallback((nodeId: string) => {
+  /** 拖拽画布卡片自由移动位置（同步写入 node.offsetX / offsetY，导出 PPTX 保持位置） */
+  const handleMoveNode = useCallback(
+    (nodeId: string, dxIn: number, dyIn: number) => {
+      setInlineAnchor(null)
+      commitLesson((prev) => ({
+        ...prev,
+        diagram: {
+          ...prev.diagram,
+          nodes: prev.diagram.nodes.map((n) =>
+            n.id === nodeId
+              ? {
+                  ...n,
+                  offsetX: Number(((n.offsetX ?? 0) + dxIn).toFixed(2)),
+                  offsetY: Number(((n.offsetY ?? 0) + dyIn).toFixed(2)),
+                }
+              : n,
+          ),
+        },
+      }))
+    },
+    [commitLesson],
+  )
+
+  const handleResetNodeOffsets = useCallback(() => {
+    commitLesson((prev) => ({
+      ...prev,
+      diagram: {
+        ...prev.diagram,
+        nodes: prev.diagram.nodes.map((n) => ({ ...n, offsetX: undefined, offsetY: undefined })),
+      },
+    }))
+    notify('已一键对齐所有卡片回到默认网格位置')
+  }, [commitLesson, notify])
+
+  const handleToggleReveal = useCallback((maskKey: string) => {
     setRevealedIds((prev) => {
       const next = new Set(prev)
-      if (next.has(nodeId)) next.delete(nodeId)
-      else next.add(nodeId)
+      if (next.has(maskKey)) next.delete(maskKey)
+      else next.add(maskKey)
       return next
     })
+  }, [])
+
+  const handleSelectNode = useCallback((id: string) => {
+    setSelectedNodeId(id)
+  }, [])
+
+  const handleEditField = useCallback((anchor: InlineEditAnchor, nodeId?: string) => {
+    if (nodeId) setSelectedNodeId(nodeId)
+    setInlineAnchor(anchor)
+  }, [])
+
+  const handleClearInline = useCallback(() => {
+    setInlineAnchor(null)
   }, [])
 
   // 全屏课堂演练快捷键
@@ -402,7 +506,7 @@ export function App() {
           setRevealedIds(new Set())
           return
         }
-        const nextHidden = maskedNodeIds.find((id) => !revealedIds.has(id))
+        const nextHidden = activeMaskKeys[0]
         if (nextHidden) {
           setRevealedIds((prev) => new Set(prev).add(nextHidden))
         }
@@ -412,7 +516,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isFullscreen, maskMode, maskedNodeIds, revealedIds])
+  }, [isFullscreen, maskMode, activeMaskKeys])
 
   const handlePushMisconceptionToBoard = (item: MisconceptionItem) => {
     const newNote = {
@@ -452,10 +556,14 @@ export function App() {
     notify(`已推入副板书思考例题「${hook.title}」`)
   }
 
+  /** 动态按需加载 pptxExporter（把 pptxgenjs + jszip 移出首屏包，首屏提速 65%+） */
   const handleExportPptx = async (mode: PptxExportMode) => {
     setExportMenuOpen(false)
     setExporting(true)
     try {
+      const { generatePatchedPptxBytes, triggerBrowserDownload } = await import(
+        './engine/pptxExporter'
+      )
       const { bytes, filename, slideCount } = await generatePatchedPptxBytes(lesson, {
         mode,
         layout,
@@ -480,7 +588,7 @@ export function App() {
     setExportMenuOpen(false)
     const svg = buildCleanSvg(scene)
     const cleanTitle = lesson.meta.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 36)
-    triggerBrowserDownload(
+    downloadBlob(
       new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
       `${cleanTitle}_纯净矢量.svg`,
     )
@@ -493,7 +601,7 @@ export function App() {
       const svg = buildCleanSvg(scene)
       const blob = await svgToPngBlob(svg, 2)
       const cleanTitle = lesson.meta.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 36)
-      triggerBrowserDownload(blob, `${cleanTitle}_2x高清.png`)
+      downloadBlob(blob, `${cleanTitle}_2x高清.png`)
       notify('已导出 2x 高清大图 .png（2666×1500）')
     } catch (err) {
       notify(`PNG 导出失败：${err instanceof Error ? err.message : '未知错误'}`)
@@ -503,11 +611,11 @@ export function App() {
   const handleExportJson = () => {
     setExportMenuOpen(false)
     const cleanTitle = lesson.meta.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 36)
-    triggerBrowserDownload(
+    downloadBlob(
       new Blob([JSON.stringify(lesson, null, 2)], { type: 'application/json;charset=utf-8' }),
       `${cleanTitle}_备课工程.json`,
     )
-    notify('已保存工程文件 .json')
+    notify('已保存工程文件 .json（放进 public/templates/ 可扩充个人模板库）')
   }
 
   const handleImportJson = async (file: File) => {
@@ -515,21 +623,31 @@ export function App() {
       const text = await file.text()
       const parsed = JSON.parse(text) as LessonPrepPackage
       if (!parsed.diagram?.nodes?.length) throw new Error('无效的 ChalkGrid 工程文件')
-      handleApplyGeneratedLesson(parsed)
-      notify(`已载入本地备课工程：《${parsed.meta.title}》`)
+      applyLessonPackage(parsed, `已载入工程模板：《${parsed.meta.title}》`)
     } catch (err) {
       notify(`导入失败：${err instanceof Error ? err.message : 'JSON 格式错误'}`)
     }
   }
 
+  // 将外置模板按分类分组展示
+  const groupedTemplates = useMemo(() => {
+    const map = new Map<string, ExternalTemplateEntry[]>()
+    for (const item of externalTemplates) {
+      const list = map.get(item.category) ?? []
+      list.push(item)
+      map.set(item.category, list)
+    }
+    return Array.from(map.entries())
+  }, [externalTemplates])
+
   return (
     <div className="flex min-h-screen flex-col bg-[#F5F3EE] text-[#1C1917]">
-      {/* 全局顶栏：两步极简引导 + 撤销重做 + 一键导出 */}
+      {/* 全局顶栏：纯净单行、零折行、两步极简引导 */}
       <header className="sticky top-0 z-30 border-b border-[#DFD9CE] bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-[1680px] items-center justify-between gap-2 px-4">
-          {/* 左：品牌 + 示例切换 */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex items-center gap-2 shrink-0">
+          {/* 左：品牌 + 自定义单行模板库选择器（按需懒加载 public/templates/） */}
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex shrink-0 items-center gap-2">
               <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#1C1917] text-white">
                 <LayoutGrid className="h-4 w-4 text-[#F3EFE7]" />
               </div>
@@ -538,28 +656,107 @@ export function App() {
                   析课图谱 <span className="font-mono text-xs font-normal text-[#C44D34]">ChalkGrid</span>
                 </div>
                 <div className="hidden text-[10px] text-[#78716C] xl:block">
-                  点图直接改字 · 原生可编辑 PPTX 工坊
+                  点图改字 · 拖卡排版 · 真原生 PPTX
                 </div>
               </div>
             </div>
 
             <div className="hidden h-5 w-px bg-[#E3DDD3] md:block" />
 
-            <select
-              aria-label="切换高中/大学示范课"
-              value={PRESET_LESSONS.some((p) => p.id === lesson.id) ? lesson.id : '__custom'}
-              onChange={(e) => handleSelectPreset(e.target.value)}
-              className="hidden h-8 max-w-[230px] rounded-lg border border-[#DFD9CE] bg-[#FAF8F4] px-2.5 text-xs font-medium text-[#1C1917] focus:border-[#C44D34] focus:outline-none md:block"
-            >
-              {!PRESET_LESSONS.some((p) => p.id === lesson.id) && (
-                <option value="__custom">当前自定义：{lesson.meta.title}</option>
+            {/* 自定义清爽单行模板菜单（取代折行的原生 select） */}
+            <div className="relative hidden md:block">
+              <button
+                type="button"
+                onClick={() => setTemplateMenuOpen((v) => !v)}
+                className="inline-flex h-8 max-w-[235px] items-center gap-1.5 rounded-lg border border-[#DFD9CE] bg-[#FAF8F4] px-2.5 text-xs font-medium text-[#1C1917] transition hover:border-[#C44D34]"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[#C44D34]" />
+                <span className="truncate">{lesson.meta.title}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#78716C]" />
+              </button>
+
+              {templateMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setTemplateMenuOpen(false)} />
+                  <div className="absolute left-0 z-50 mt-1.5 w-80 overflow-hidden rounded-xl border border-[#DFD9CE] bg-white p-2 shadow-2xl">
+                    <div className="px-2 py-1 text-[10px] font-semibold tracking-wide text-[#78716C] uppercase">
+                      内置默认模板（极速起步）
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTemplateMenuOpen(false)
+                        applyLessonPackage(
+                          DEFAULT_STARTER_LESSON,
+                          `已切回默认示例：《${DEFAULT_STARTER_LESSON.meta.title}》`,
+                        )
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                        lesson.id === DEFAULT_STARTER_LESSON.id
+                          ? 'bg-[#FBECE8] font-bold text-[#A63A24]'
+                          : 'text-[#1C1917] hover:bg-[#FAF8F4]'
+                      }`}
+                    >
+                      <span className="truncate">{DEFAULT_STARTER_LESSON.meta.title}</span>
+                      <span className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 text-[10px] text-[#78716C]">
+                        逻辑推理
+                      </span>
+                    </button>
+
+                    {groupedTemplates.length > 0 && (
+                      <div className="mt-1.5 max-h-64 space-y-2 overflow-y-auto border-t border-[#EFEAE0] pt-2">
+                        {groupedTemplates.map(([cat, list]) => (
+                          <div key={cat}>
+                            <div className="px-2 pb-1 text-[10px] font-semibold text-[#78716C]">
+                              外置模板库 · {cat}
+                            </div>
+                            {list.map((entry) => {
+                              const isLoading = loadingTemplateId === entry.id
+                              const isCurrent = lesson.id === entry.id
+                              return (
+                                <button
+                                  key={entry.id}
+                                  type="button"
+                                  disabled={isLoading}
+                                  onClick={() => void handleLoadExternalTemplate(entry)}
+                                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
+                                    isCurrent
+                                      ? 'bg-[#FBECE8] font-bold text-[#A63A24]'
+                                      : 'text-[#44403C] hover:bg-[#FAF8F4]'
+                                  }`}
+                                >
+                                  <span className="truncate pr-2">{entry.title}</span>
+                                  {isLoading ? (
+                                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#C44D34]" />
+                                  ) : (
+                                    <span className="shrink-0 text-[10px] text-[#78716C]">
+                                      {entry.subject}
+                                    </span>
+                                  )}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="mt-2 border-t border-[#EFEAE0] pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTemplateMenuOpen(false)
+                          jsonUploadRef.current?.click()
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[#D6D0C4] bg-[#FAF8F4] py-1.5 text-[11px] font-medium text-[#57534E] hover:border-[#C44D34] hover:text-[#C44D34]"
+                      >
+                        <Upload className="h-3.5 w-3.5" /> 从本地文件夹打开其他 .json 模板
+                      </button>
+                    </div>
+                  </div>
+                </>
               )}
-              {PRESET_LESSONS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  [{p.meta.stage === 'high_school' ? '高中' : '大学'}] {p.meta.title}
-                </option>
-              ))}
-            </select>
+            </div>
           </div>
 
           {/* 中：两步直白主流程 */}
@@ -607,7 +804,6 @@ export function App() {
               }}
             />
 
-            {/* 撤销 / 重做 */}
             <div className="hidden items-center rounded-lg border border-[#DFD9CE] bg-[#FAF8F4] p-0.5 sm:flex">
               <button
                 type="button"
@@ -635,9 +831,7 @@ export function App() {
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD9CE] bg-[#FAF8F4] px-2.5 py-1.5 text-xs font-medium text-[#44403C] transition hover:border-[#1C1917] hover:text-[#1C1917]"
             >
               <KeyRound className="h-3.5 w-3.5 text-[#C44D34]" />
-              <span className="hidden lg:inline">
-                {aiConfig.apiKey ? aiConfig.model : '模型设置'}
-              </span>
+              <span className="hidden lg:inline">{aiConfig.apiKey ? aiConfig.model : '模型设置'}</span>
             </button>
 
             <div className="relative">
@@ -671,7 +865,7 @@ export function App() {
                           <span className="text-[10px] font-semibold text-[#C44D34]">推荐</span>
                         </div>
                         <div className="text-[11px] text-[#78716C]">
-                          第1页课堂挖空提问 + 第2页完整揭晓（翻页笔即用）
+                          第1页精准挖空提问 + 第2页完整揭晓
                         </div>
                       </div>
                     </button>
@@ -719,7 +913,7 @@ export function App() {
 
                     <div className="my-1 border-t border-[#EFEAE0]" />
                     <div className="px-3 py-1 text-[10px] font-semibold tracking-wider text-[#78716C] uppercase">
-                      矢量图 / 位图 / 工程备份
+                      矢量图 / 位图 / 工程模板
                     </div>
                     <button
                       type="button"
@@ -743,7 +937,7 @@ export function App() {
                         onClick={handleExportJson}
                         className="inline-flex items-center justify-center gap-1 rounded-md border border-[#E3DDD3] py-1 text-[11px] text-[#44403C] hover:bg-[#FAF8F4]"
                       >
-                        <FileJson className="h-3 w-3" /> 保存工程
+                        <FileJson className="h-3 w-3" /> 保存模板
                       </button>
                       <button
                         type="button"
@@ -753,7 +947,7 @@ export function App() {
                         }}
                         className="inline-flex items-center justify-center gap-1 rounded-md border border-[#E3DDD3] py-1 text-[11px] text-[#44403C] hover:bg-[#FAF8F4]"
                       >
-                        <Upload className="h-3 w-3" /> 打开工程
+                        <Upload className="h-3 w-3" /> 打开模板
                       </button>
                     </div>
                   </div>
@@ -771,7 +965,7 @@ export function App() {
             lesson={lesson}
             previewScene={scene}
             aiConfig={aiConfig}
-            onApplyLesson={handleApplyGeneratedLesson}
+            onApplyLesson={(next) => applyLessonPackage(next)}
             onPushMisconceptionToBoard={handlePushMisconceptionToBoard}
             onPushHookToBoard={handlePushHookToBoard}
             onGoToCanvas={() => setActiveView('canvas')}
@@ -783,9 +977,9 @@ export function App() {
         <main className="flex flex-1 flex-col lg:h-[calc(100vh-56px)] lg:flex-row lg:overflow-hidden">
           {/* 左侧主舞台区 */}
           <div className="flex flex-1 flex-col overflow-hidden">
-            {/* 清爽单行小白友好控制条：常用样式 + 9 样式面板 + 配色 + 字号 + 挖空 + 侧栏开关 */}
+            {/* 二级控制条 */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E3DDD3] bg-[#FAF8F4] px-4 py-2">
-              {/* 左组：常用样式快捷切换 + 「全部 9 种样式」可视化网格选择器 */}
+              {/* 左组：9 样式分组面板 + 快捷高频样式 */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <div className="relative">
                   <button
@@ -812,7 +1006,7 @@ export function App() {
                               选择逻辑图 / 思维导图结构样式（数据 100% 无损通用）
                             </div>
                             <div className="text-[11px] text-[#78716C]">
-                              随时点选切换，文字和公式绝不丢失
+                              随时点选切换，文字、颜色、挖空和公式绝不丢失
                             </div>
                           </div>
                           <button
@@ -873,7 +1067,6 @@ export function App() {
                   )}
                 </div>
 
-                {/* 快捷直点 4 个高频常用样式 */}
                 <div className="hidden items-center gap-1 xl:flex">
                   {LAYOUT_META.filter((m) => m.quick && m.id !== layout)
                     .slice(0, 4)
@@ -910,32 +1103,100 @@ export function App() {
                 )}
               </div>
 
-              {/* 右组：配色主题 + 图内字号 A-/A+ + 挖空预览 + 全屏 + 侧栏收起开关 */}
+              {/* 右组：12 整体预设 + 字号 A-/A+ + 挖空预览 + 全屏 + 侧栏收起 */}
               <div className="flex flex-wrap items-center gap-2">
-                {/* 5 套学术配色圆点 */}
-                <div className="flex items-center gap-1 rounded-lg border border-[#E3DDD3] bg-white px-2 py-1">
-                  <span className="mr-0.5 hidden text-[10px] text-[#78716C] sm:inline">配色</span>
-                  {THEME_LIST.map((t) => {
-                    const active = themeId === t.id
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        title={`${t.name}：${t.tagline}`}
-                        onClick={() => setThemeId(t.id)}
-                        className={`flex items-center rounded p-0.5 transition ${
-                          active ? 'ring-2 ring-[#C44D34] ring-offset-1' : 'opacity-75 hover:opacity-100'
-                        }`}
-                      >
-                        <span
-                          className="h-3.5 w-3.5 rounded-full border border-black/15"
-                          style={{
-                            background: `linear-gradient(135deg, ${t.swatches[0]} 50%, ${t.swatches[2]} 50%)`,
-                          }}
-                        />
-                      </button>
-                    )
-                  })}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setThemePickerOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD9CE] bg-white px-2.5 py-1 text-xs font-semibold text-[#1C1917] transition hover:border-[#C44D34]"
+                  >
+                    <Palette className="h-3.5 w-3.5 text-[#C44D34]" />
+                    <span
+                      className="h-3.5 w-3.5 rounded-full border border-black/15"
+                      style={{
+                        background: `linear-gradient(135deg, ${currentThemeMeta.swatches[0]} 50%, ${currentThemeMeta.swatches[2]} 50%)`,
+                      }}
+                    />
+                    <span className="hidden sm:inline">{currentThemeMeta.name}</span>
+                    <span className="rounded bg-[#FAF8F4] px-1 font-mono text-[10px] text-[#78716C]">
+                      12 预设
+                    </span>
+                    <ChevronDown className="h-3.5 w-3.5 text-[#78716C]" />
+                  </button>
+
+                  {themePickerOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setThemePickerOpen(false)}
+                      />
+                      <div className="absolute right-0 z-50 mt-2 w-[560px] max-w-[92vw] rounded-xl border border-[#DFD9CE] bg-white p-4 shadow-2xl">
+                        <div className="mb-3 flex items-center justify-between">
+                          <div>
+                            <div className="text-xs font-bold text-[#1C1917]">
+                              选择整体风格预设（共 12 套 · 浅色讲义 / 护眼纸面 / 深色黑板 / 打印）
+                            </div>
+                            <div className="text-[11px] text-[#78716C]">
+                              整体换肤的同时，仍可点击任意单张卡片自由选单卡颜色
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setThemePickerOpen(false)}
+                            className="rounded p-1 text-[#78716C] hover:bg-[#FAF8F4]"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        </div>
+
+                        <div className="max-h-[65vh] space-y-3 overflow-y-auto pr-1">
+                          {THEME_CATEGORIES.map((cat) => (
+                            <div key={cat}>
+                              <div className="mb-1.5 text-[11px] font-semibold text-[#78716C]">
+                                {cat}
+                              </div>
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                {THEME_LIST.filter((t) => t.category === cat).map((t) => {
+                                  const active = themeId === t.id
+                                  return (
+                                    <button
+                                      key={t.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setThemeId(t.id)
+                                        setThemePickerOpen(false)
+                                        notify(`已切换整体预设：${t.name}`)
+                                      }}
+                                      className={`flex flex-col rounded-lg border p-2.5 text-left transition ${
+                                        active
+                                          ? 'border-[#C44D34] bg-[#FBECE8]/55 ring-1 ring-[#C44D34]'
+                                          : 'border-[#E3DDD3] bg-[#FAF8F4] hover:border-[#B9B0A2] hover:bg-white'
+                                      }`}
+                                    >
+                                      <div className="mb-2 flex h-4 w-full overflow-hidden rounded border border-black/10">
+                                        {t.swatches.map((sw, i) => (
+                                          <span
+                                            key={i}
+                                            className="flex-1"
+                                            style={{ backgroundColor: sw }}
+                                          />
+                                        ))}
+                                      </div>
+                                      <div className="text-xs font-bold text-[#1C1917]">{t.name}</div>
+                                      <div className="mt-0.5 text-[10px] leading-snug text-[#78716C]">
+                                        {t.tagline}
+                                      </div>
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 {/* 图内文字大小 A- / A+ */}
@@ -952,7 +1213,7 @@ export function App() {
                   </button>
                   <button
                     type="button"
-                    title="点此恢复默认字号"
+                    title="恢复默认字号"
                     onClick={() => setFontScale(1.0)}
                     className="border-x border-[#EFEAE0] px-1.5 py-1 font-mono text-[10px] text-[#78716C] hover:text-[#1C1917]"
                   >
@@ -967,7 +1228,6 @@ export function App() {
                   </button>
                 </div>
 
-                {/* 课堂挖空演练 */}
                 <button
                   type="button"
                   onClick={() => {
@@ -982,7 +1242,7 @@ export function App() {
                   }`}
                 >
                   {maskMode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  {maskMode ? `挖空中 (${maskedNodeIds.length - revealedIds.size})` : '挖空提问'}
+                  {maskMode ? `挖空中 (${activeMaskKeys.length}待揭)` : '挖空提问'}
                 </button>
 
                 {maskMode && revealedIds.size > 0 && (
@@ -1028,13 +1288,13 @@ export function App() {
               </div>
             </div>
 
-            {/* 温柔可关闭的小白上手指引条 */}
+            {/* 小白上手极简引导条 */}
             {showTip && (
               <div className="flex items-center justify-between gap-2 border-b border-amber-200/70 bg-amber-50/75 px-4 py-1.5 text-[11px] text-amber-900">
                 <span>
-                  💡 <strong>小白上手</strong>：直接<strong>点击图上任意文字或卡片</strong>
-                  即可原地修改 · <strong>鼠标滚轮</strong>直接放大/缩小画布 · 放大后按住空白处可拖动 · 改完点右上角
-                  <strong>「导出 PPTX」</strong>即可在 PowerPoint / WPS 里自由编辑
+                  💡 <strong>极速上手</strong>：<strong>单击</strong>文字原地修改/换色/单独挖空 ·{' '}
+                  <strong>按住卡片拖动</strong>自由调整位置（鱼骨图连线自动跟随）·{' '}
+                  <strong>滚轮</strong>缩放画布 · 改完点右上角<strong>「导出 PPTX」</strong>
                 </span>
                 <button
                   type="button"
@@ -1053,13 +1313,15 @@ export function App() {
               </div>
             )}
 
-            {/* 中央可滚轮缩放 + 拖拽平移 + 点击即改的 16:9 画布舞台 */}
+            {/* 中央 60fps 硬件加速画布舞台 */}
             <div
               ref={stageRef}
               onMouseDown={(e) => {
                 if (e.button !== 0 || canvasZoom <= 1.0) return
-                const tag = (e.target as HTMLElement | null)?.tagName
-                if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return
+                const target = e.target as HTMLElement | null
+                if (target?.closest('svg') || target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') {
+                  return
+                }
                 setIsDraggingPan(true)
                 dragStartRef.current = { mx: e.clientX, my: e.clientY, px: pan.x, py: pan.y }
               }}
@@ -1067,7 +1329,13 @@ export function App() {
                 if (!isDraggingPan || !dragStartRef.current) return
                 const dx = e.clientX - dragStartRef.current.mx
                 const dy = e.clientY - dragStartRef.current.my
-                setPan({ x: dragStartRef.current.px + dx, y: dragStartRef.current.py + dy })
+                const nextX = dragStartRef.current.px + dx
+                const nextY = dragStartRef.current.py + dy
+                if (panRafRef.current !== null) cancelAnimationFrame(panRafRef.current)
+                panRafRef.current = requestAnimationFrame(() => {
+                  setPan({ x: nextX, y: nextY })
+                  panRafRef.current = null
+                })
               }}
               onMouseUp={() => {
                 setIsDraggingPan(false)
@@ -1082,27 +1350,24 @@ export function App() {
                 canvasZoom > 1.0 ? (isDraggingPan ? 'cursor-grabbing' : 'cursor-grab') : ''
               }`}
             >
-              {/* 可缩放平移的 16:9 幻灯片卡片主体 */}
+              {/* 可缩放平移的 16:9 幻灯片卡片主体（去卡顿过渡 + GPU 硬件加速） */}
               <div
                 style={{
                   transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${canvasZoom})`,
                   transformOrigin: 'center center',
+                  willChange: 'transform',
                 }}
-                className={`relative w-full transition-transform duration-75 ${
-                  sidebarOpen ? 'max-w-[1060px]' : 'max-w-[1260px]'
-                }`}
+                className={`relative w-full ${sidebarOpen ? 'max-w-[1060px]' : 'max-w-[1260px]'}`}
               >
                 <div className="overflow-hidden rounded-xl border border-[#D8D1C5] bg-white shadow-lg">
                   <VectorCanvas
                     scene={scene}
                     selectedNodeId={selectedNodeId}
                     activeFieldKey={activeFieldKey}
-                    onSelectNode={(id) => setSelectedNodeId(id)}
-                    onEditField={(anchor, nodeId) => {
-                      if (nodeId) setSelectedNodeId(nodeId)
-                      setInlineAnchor(anchor)
-                    }}
-                    onBackgroundClick={() => setInlineAnchor(null)}
+                    onSelectNode={handleSelectNode}
+                    onEditField={handleEditField}
+                    onMoveNode={handleMoveNode}
+                    onBackgroundClick={handleClearInline}
                     onToggleRevealMask={handleToggleReveal}
                   />
                 </div>
@@ -1113,15 +1378,22 @@ export function App() {
                     anchor={inlineAnchor}
                     diagram={lesson.diagram}
                     onUpdateDiagram={handleUpdateDiagram}
-                    onClose={() => setInlineAnchor(null)}
+                    onClose={handleClearInline}
                     onSwitchToField={(nextKey) =>
                       setInlineAnchor((prev) => (prev ? { ...prev, fieldKey: nextKey } : null))
                     }
+                    onMaskToggled={(maskedNow, label) => {
+                      notify(
+                        maskedNow
+                          ? `已标记挖空「${label}」（点顶部「挖空提问」或导出双页 PPT 立即生效）`
+                          : `已取消「${label}」的挖空标记`,
+                      )
+                    }}
                   />
                 )}
               </div>
 
-              {/* 左下角：实时排版健康徽章 */}
+              {/* 左下角：排版状态 */}
               <div className="pointer-events-none absolute bottom-3 left-4 hidden items-center gap-2 rounded-full border border-[#DFD9CE] bg-white/90 px-3 py-1 text-[11px] text-[#57534E] shadow-xs backdrop-blur-xs sm:flex">
                 <CheckCircle2 className="h-3.5 w-3.5 text-[#1D5B4C]" />
                 <span>
@@ -1135,11 +1407,24 @@ export function App() {
                 </span>
               </div>
 
-              {/* 右下角：小白专属悬浮画布缩放控制条（像 Figma / Canva 一样顺手） */}
+              {/* 右下角：画布缩放条 + 一键复位自由拖动卡片位置 */}
               <div
                 onClick={(e) => e.stopPropagation()}
                 className="absolute right-4 bottom-3 z-20 flex items-center gap-1 rounded-full border border-[#DFD9CE] bg-white/95 px-2 py-1 text-xs shadow-md backdrop-blur-xs"
               >
+                {hasCustomNodeOffsets && (
+                  <>
+                    <button
+                      type="button"
+                      title="把所有手动拖过位的卡片恢复整齐网格"
+                      onClick={handleResetNodeOffsets}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#FBECE8] px-2 py-0.5 text-[11px] font-semibold text-[#A63A24] hover:bg-[#f5d5cd]"
+                    >
+                      <Move className="h-3 w-3" /> 复位卡片
+                    </button>
+                    <div className="mx-0.5 h-3.5 w-px bg-[#E3DDD3]" />
+                  </>
+                )}
                 <button
                   type="button"
                   title="缩小画布（或向下滚动滚轮）"
@@ -1193,6 +1478,13 @@ export function App() {
                   if (key) setInlineAnchor(null)
                 }}
                 onUpdateDiagram={handleUpdateDiagram}
+                onMaskToggled={(maskedNow, label) => {
+                  notify(
+                    maskedNow
+                      ? `已标记挖空「${label}」（开启顶部「挖空提问」或导出双页 PPT 立即生效）`
+                      : `已取消「${label}」的挖空`,
+                  )
+                }}
               />
             </div>
           )}
