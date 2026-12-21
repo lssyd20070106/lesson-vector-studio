@@ -1,5 +1,7 @@
+import { useMemo, useState } from 'react'
 import { ACADEMIC_THEMES } from '../engine/themes'
 import type { VectorPrimitive, VectorScene } from '../types/lesson'
+import type { InlineEditAnchor } from './InlineFieldPopover'
 
 const PX = 100
 const FONT_SANS = "'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif"
@@ -11,8 +13,19 @@ interface VectorCanvasProps {
   activeFieldKey?: string | null
   interactive?: boolean
   onSelectNode?: (nodeId: string) => void
+  onEditField?: (anchor: InlineEditAnchor, nodeId?: string) => void
+  onBackgroundClick?: () => void
   onToggleRevealMask?: (nodeId: string) => void
   className?: string
+}
+
+interface FieldRegion {
+  fieldKey: string
+  nodeId?: string
+  x: number
+  y: number
+  w: number
+  h: number
 }
 
 function renderSvgPrimitive(
@@ -142,7 +155,6 @@ function renderSvgPrimitive(
     )
   }
 
-  // Text primitive
   const fsPx = (prim.fontSize * PX) / 72
   const ls = prim.lineSpacing ?? 1.35
   const lhPx = fsPx * ls
@@ -190,52 +202,74 @@ export function VectorCanvas({
   activeFieldKey,
   interactive = true,
   onSelectNode,
+  onEditField,
+  onBackgroundClick,
   onToggleRevealMask,
   className = '',
 }: VectorCanvasProps) {
+  const [hoveredFieldKey, setHoveredFieldKey] = useState<string | null>(null)
   const vw = scene.width * PX
   const vh = scene.height * PX
   const theme = ACADEMIC_THEMES[scene.themeId]
 
-  // 计算当前正在编辑字段在画布中的精确联合包围盒（支持任意图型、文字行、公式栏、胶囊与副板书）
-  const highlightBox = (() => {
-    if (!activeFieldKey) return null
-    let minX = Infinity
-    let minY = Infinity
-    let maxX = -Infinity
-    let maxY = -Infinity
-    let hit = false
-
+  // 按 fieldKey 聚合所有可点击原地编辑的文字/胶囊包围盒
+  const fieldRegions = useMemo<FieldRegion[]>(() => {
+    const map = new Map<
+      string,
+      { nodeId?: string; minX: number; minY: number; maxX: number; maxY: number }
+    >()
     for (const p of scene.primitives) {
-      if ((p.kind === 'rect' || p.kind === 'text' || p.kind === 'mask') && p.fieldKey === activeFieldKey) {
-        hit = true
-        minX = Math.min(minX, p.x)
-        minY = Math.min(minY, p.y)
-        maxX = Math.max(maxX, p.x + p.w)
-        maxY = Math.max(maxY, p.y + p.h)
+      if ((p.kind === 'rect' || p.kind === 'text' || p.kind === 'mask') && p.fieldKey) {
+        const cur = map.get(p.fieldKey)
+        if (!cur) {
+          map.set(p.fieldKey, {
+            nodeId: 'nodeId' in p ? p.nodeId : undefined,
+            minX: p.x,
+            minY: p.y,
+            maxX: p.x + p.w,
+            maxY: p.y + p.h,
+          })
+        } else {
+          cur.minX = Math.min(cur.minX, p.x)
+          cur.minY = Math.min(cur.minY, p.y)
+          cur.maxX = Math.max(cur.maxX, p.x + p.w)
+          cur.maxY = Math.max(cur.maxY, p.y + p.h)
+        }
       }
     }
+    return Array.from(map.entries()).map(([fieldKey, b]) => ({
+      fieldKey,
+      nodeId: b.nodeId,
+      x: b.minX * PX,
+      y: b.minY * PX,
+      w: Math.max(24, (b.maxX - b.minX) * PX),
+      h: Math.max(20, (b.maxY - b.minY) * PX),
+    }))
+  }, [scene.primitives])
 
-    // 兜底：若当前正在编辑某节点的字段（例如挖空模式下编辑要点，或某字段在当前图型隐藏），优雅回退高亮整个节点卡片
-    if (!hit && activeFieldKey.startsWith('node.')) {
+  // 计算当前正在编辑字段的精确高亮框
+  const highlightBox = useMemo(() => {
+    if (!activeFieldKey) return null
+    const reg = fieldRegions.find((r) => r.fieldKey === activeFieldKey)
+    if (reg) {
+      const pad = 5
+      return {
+        x: Math.max(2, reg.x - pad),
+        y: Math.max(2, reg.y - pad),
+        w: Math.min(vw - 4, reg.w + pad * 2),
+        h: Math.min(vh - 4, reg.h + pad * 2),
+        fallbackNode: false,
+      }
+    }
+    if (activeFieldKey.startsWith('node.')) {
       const nid = activeFieldKey.split('.')[1]
       const hb = scene.hitboxes.find((h) => h.nodeId === nid)
       if (hb) {
         return { x: hb.x * PX, y: hb.y * PX, w: hb.w * PX, h: hb.h * PX, fallbackNode: true }
       }
-      return null
     }
-
-    if (!hit) return null
-    const pad = 5
-    return {
-      x: Math.max(2, minX * PX - pad),
-      y: Math.max(2, minY * PX - pad),
-      w: Math.min(vw - 4, (maxX - minX) * PX + pad * 2),
-      h: Math.min(vh - 4, (maxY - minY) * PX + pad * 2),
-      fallbackNode: false,
-    }
-  })()
+    return null
+  }, [activeFieldKey, fieldRegions, scene.hitboxes, vw, vh])
 
   return (
     <svg
@@ -243,6 +277,7 @@ export function VectorCanvas({
       className={`block w-full h-auto select-none ${className}`}
       role="img"
       aria-label="16:9 教学矢量图实时画布"
+      onClick={() => onBackgroundClick?.()}
     >
       <rect x={0} y={0} width={vw} height={vh} fill={scene.background} />
 
@@ -251,7 +286,7 @@ export function VectorCanvas({
         .filter((p) => p.kind !== 'mask')
         .map((p) => renderSvgPrimitive(p, scene.themeId, onToggleRevealMask))}
 
-      {/* 交互点击热区与选中态高亮框 */}
+      {/* 卡片整体选中外框（点击卡片空白区可选中并编辑标题） */}
       {interactive &&
         scene.hitboxes.map((hb) => {
           const isSelected = selectedNodeId === hb.nodeId
@@ -266,12 +301,68 @@ export function VectorCanvas({
               ry={10}
               fill="transparent"
               stroke={isSelected ? theme.accent : 'transparent'}
-              strokeWidth={isSelected ? 2.2 : 0}
-              strokeOpacity={isSelected && highlightBox ? 0.35 : 1}
-              strokeDasharray={isSelected ? undefined : '4 4'}
-              className="cursor-pointer transition-colors hover:stroke-[#C44D34]/50"
-              onClick={() => onSelectNode?.(hb.nodeId)}
+              strokeWidth={isSelected ? 2 : 0}
+              strokeOpacity={isSelected && highlightBox ? 0.35 : 0.85}
+              className="cursor-pointer transition-colors hover:stroke-[#C44D34]/45"
+              onClick={(e) => {
+                e.stopPropagation()
+                onSelectNode?.(hb.nodeId)
+                const titleReg = fieldRegions.find((r) => r.fieldKey === `node.${hb.nodeId}.title`)
+                if (titleReg && onEditField) {
+                  onEditField(
+                    {
+                      fieldKey: titleReg.fieldKey,
+                      xPct: (titleReg.x / vw) * 100,
+                      yPct: (titleReg.y / vh) * 100,
+                      wPct: (titleReg.w / vw) * 100,
+                      hPct: (titleReg.h / vh) * 100,
+                    },
+                    hb.nodeId,
+                  )
+                }
+              }}
             />
+          )
+        })}
+
+      {/* 精确到每一行文字 / 公式 / 胶囊 / 副板书的“点哪改哪”可点击热区 */}
+      {interactive &&
+        fieldRegions.map((reg) => {
+          const isHovered = hoveredFieldKey === reg.fieldKey && activeFieldKey !== reg.fieldKey
+          return (
+            <rect
+              key={`freg-${reg.fieldKey}`}
+              x={reg.x - 3}
+              y={reg.y - 3}
+              width={reg.w + 6}
+              height={reg.h + 6}
+              rx={7}
+              ry={7}
+              fill={isHovered ? (theme.isDark ? '#38BDF8' : '#D97706') : 'transparent'}
+              fillOpacity={isHovered ? 0.1 : 0}
+              stroke={isHovered ? (theme.isDark ? '#38BDF8' : '#D97706') : 'transparent'}
+              strokeWidth={isHovered ? 1.5 : 0}
+              strokeDasharray={isHovered ? '4 3' : undefined}
+              className="cursor-text"
+              onMouseEnter={() => setHoveredFieldKey(reg.fieldKey)}
+              onMouseLeave={() => setHoveredFieldKey((cur) => (cur === reg.fieldKey ? null : cur))}
+              onClick={(e) => {
+                e.stopPropagation()
+                if (reg.nodeId) onSelectNode?.(reg.nodeId)
+                onEditField?.(
+                  {
+                    fieldKey: reg.fieldKey,
+                    xPct: (reg.x / vw) * 100,
+                    yPct: (reg.y / vh) * 100,
+                    wPct: (reg.w / vw) * 100,
+                    hPct: (reg.h / vh) * 100,
+                  },
+                  reg.nodeId,
+                )
+              }}
+            >
+              <title>点击直接修改文字</title>
+            </rect>
           )
         })}
 
@@ -283,7 +374,6 @@ export function VectorCanvas({
       {/* 编辑聚焦实时定位高亮层（纯前端交互提示，绝不写入导出的 PPTX/SVG） */}
       {highlightBox && (
         <g style={{ pointerEvents: 'none' }}>
-          {/* 柔和发光外晕 */}
           <rect
             x={highlightBox.x - 3}
             y={highlightBox.y - 3}
@@ -296,7 +386,6 @@ export function VectorCanvas({
             strokeWidth={6}
             strokeOpacity={0.28}
           />
-          {/* 荧光半透明底衬 + 醒目编辑焦点框 */}
           <rect
             x={highlightBox.x}
             y={highlightBox.y}
@@ -309,12 +398,14 @@ export function VectorCanvas({
             stroke={theme.isDark ? '#FBBF24' : '#D97706'}
             strokeWidth={2.5}
           />
-          {/* 悬浮角标：一眼锁定正在编辑的精确位置 */}
           {(() => {
             const tagW = highlightBox.fallbackNode ? 124 : 84
             const tagH = 20
             const tagX = Math.min(vw - tagW - 6, Math.max(6, highlightBox.x + highlightBox.w - tagW))
-            const tagY = highlightBox.y >= tagH + 6 ? highlightBox.y - tagH - 4 : highlightBox.y + highlightBox.h + 4
+            const tagY =
+              highlightBox.y >= tagH + 6
+                ? highlightBox.y - tagH - 4
+                : highlightBox.y + highlightBox.h + 4
             return (
               <g>
                 <rect

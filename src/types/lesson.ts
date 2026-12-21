@@ -2,8 +2,11 @@ export type EducationStage = 'high_school' | 'university'
 export type ClassLevel = 'foundation' | 'standard' | 'honors'
 
 export type DiagramLayoutType =
-  | 'hierarchy_tree'
   | 'reasoning_tree'
+  | 'xmind_right'
+  | 'xmind_org'
+  | 'fishbone'
+  | 'hierarchy_tree'
   | 'logic_flow'
   | 'compare_matrix'
   | 'timeline_evo'

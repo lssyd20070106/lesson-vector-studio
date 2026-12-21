@@ -362,8 +362,11 @@ export function buildCopyableFormulaSplitPrompt(): string {
 }
 
 const VALID_LAYOUTS = new Set<DiagramLayoutType>([
-  'hierarchy_tree',
   'reasoning_tree',
+  'xmind_right',
+  'xmind_org',
+  'fishbone',
+  'hierarchy_tree',
   'logic_flow',
   'compare_matrix',
   'timeline_evo',

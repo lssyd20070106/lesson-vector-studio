@@ -2160,9 +2160,662 @@ function layoutReasoningTree(
   return scale
 }
 
+/* ======================== 布局 7：XMind 经典向右逻辑图 ======================== */
+function layoutXmindRight(
+  primitives: VectorPrimitive[],
+  hitboxes: InteractiveHitbox[],
+  diagram: LessonDiagram,
+  theme: AcademicTheme,
+  opts: LayoutOptions,
+  baseScale: number,
+): number {
+  const nodes = diagram.nodes.slice(0, 6)
+  if (nodes.length === 0) return baseScale
+
+  const rootX = MARGIN_X
+  const rootW = 2.35
+  const rootH = 0.88
+  const rootY = CONTENT_TOP + (CONTENT_H - rootH) / 2
+  const rootMidY = rootY + rootH / 2
+  const connColor = theme.connector
+
+  // 左侧主根节点
+  primitives.push({
+    kind: 'rect',
+    id: nextId('xr_root'),
+    fieldKey: 'diagram.rootConcept',
+    x: rootX,
+    y: rootY,
+    w: rootW,
+    h: rootH,
+    radius: 0.12,
+    fill: theme.primary,
+  })
+  addText(primitives, {
+    x: rootX + 0.14,
+    y: rootY + 0.06,
+    w: rootW - 0.28,
+    h: rootH - 0.12,
+    text: diagram.rootConcept || diagram.title,
+    fontSize: 13.5 * baseScale,
+    bold: true,
+    color: theme.primaryText,
+    align: 'center',
+    valign: 'middle',
+    fieldKey: 'diagram.rootConcept',
+    maxLines: 3,
+  })
+
+  // 汇总每条分支的右侧子项（公式 + 要点 + 结论）
+  const branchItems = nodes.map((node) => {
+    const items: Array<{ text: string; fieldKey: string; isFinal?: boolean; isFormula?: boolean }> = []
+    if (node.formula) items.push({ text: node.formula, fieldKey: `node.${node.id}.formula`, isFormula: true })
+    node.points.slice(0, 4).forEach((pt, i) => {
+      items.push({ text: pt, fieldKey: `node.${node.id}.point.${i}` })
+    })
+    if (node.conclusion?.trim()) {
+      items.push({ text: node.conclusion.trim(), fieldKey: `node.${node.id}.conclusion`, isFinal: true })
+    }
+    if (items.length === 0) {
+      items.push({ text: '点击补充子要点', fieldKey: `node.${node.id}.point.0` })
+    }
+    return { node, items }
+  })
+
+  const totalLeaves = branchItems.reduce((sum, b) => sum + b.items.length, 0)
+  const branchGap = 0.16
+  const leafGap = 0.07
+  const usableH = CONTENT_H - branchGap * (nodes.length - 1)
+  const leafH = Math.min(0.52, Math.max(0.28, (usableH - leafGap * Math.max(0, totalLeaves - nodes.length)) / Math.max(1, totalLeaves)))
+  const scale = Math.min(baseScale, leafH < 0.34 ? 0.84 : leafH < 0.42 ? 0.92 : 1.0)
+
+  const bus1X = rootX + rootW + 0.32
+  const midX = bus1X + 0.3
+  const midW = 2.52
+  const bus2X = midX + midW + 0.28
+  const leafX = bus2X + 0.28
+  const leafW = SLIDE_W - MARGIN_X - leafX
+
+  // 根连一级总线
+  primitives.push({
+    kind: 'line',
+    id: nextId('xr_root_stem'),
+    x1: rootX + rootW,
+    y1: rootMidY,
+    x2: bus1X,
+    y2: rootMidY,
+    stroke: connColor,
+    strokeWidth: 1.6,
+  })
+
+  // 计算每条分支纵向占据高度并居中分配
+  const heights = branchItems.map(
+    (b) => Math.max(0.56, b.items.length * leafH + Math.max(0, b.items.length - 1) * leafGap),
+  )
+  const sumH = heights.reduce((a, b) => a + b, 0) + branchGap * (nodes.length - 1)
+  let curY = CONTENT_TOP + Math.max(0, (CONTENT_H - sumH) / 2)
+  const branchCenters: number[] = []
+
+  branchItems.forEach((b, bIdx) => {
+    const { node, items } = b
+    const pal = getReasoningPalette(node, theme)
+    const bh = heights[bIdx]
+    const bMidY = curY + bh / 2
+    branchCenters.push(bMidY)
+    const masked = isNodeMasked(node, opts)
+
+    hitboxes.push({
+      nodeId: node.id,
+      x: midX,
+      y: curY,
+      w: SLIDE_W - MARGIN_X - midX,
+      h: bh,
+      masked,
+    })
+
+    // 一级分支水平进线
+    primitives.push({
+      kind: 'line',
+      id: nextId('xr_b1_in'),
+      x1: bus1X,
+      y1: bMidY,
+      x2: midX,
+      y2: bMidY,
+      stroke: pal.headBorder,
+      strokeWidth: 1.5,
+    })
+
+    // 一级分支胶囊框
+    const boxH = Math.min(0.62, bh)
+    const boxY = bMidY - boxH / 2
+    primitives.push({
+      kind: 'rect',
+      id: nextId('xr_b1_box'),
+      nodeId: node.id,
+      fieldKey: `node.${node.id}.title`,
+      x: midX,
+      y: boxY,
+      w: midW,
+      h: boxH,
+      radius: 0.09,
+      fill: pal.headBg,
+      stroke: pal.headBorder,
+      strokeWidth: 1.4,
+    })
+    addText(primitives, {
+      x: midX + 0.12,
+      y: boxY + 0.03,
+      w: midW - 0.24,
+      h: boxH - 0.06,
+      text: node.title,
+      fontSize: 11.5 * scale,
+      bold: true,
+      color: pal.headText,
+      align: 'center',
+      valign: 'middle',
+      nodeId: node.id,
+      fieldKey: `node.${node.id}.title`,
+      maxLines: 2,
+    })
+
+    // 一级分支引出二级总线
+    primitives.push({
+      kind: 'line',
+      id: nextId('xr_b2_stem'),
+      x1: midX + midW,
+      y1: bMidY,
+      x2: bus2X,
+      y2: bMidY,
+      stroke: pal.headBorder,
+      strokeWidth: 1.3,
+    })
+
+    if (masked) {
+      primitives.push({
+        kind: 'line',
+        id: nextId('xr_mask_line'),
+        x1: bus2X,
+        y1: bMidY,
+        x2: leafX,
+        y2: bMidY,
+        stroke: pal.headBorder,
+        strokeWidth: 1.2,
+        dash: 'dash',
+      })
+      primitives.push({
+        kind: 'mask',
+        id: nextId('xr_mask'),
+        nodeId: node.id,
+        x: leafX,
+        y: curY,
+        w: leafW,
+        h: bh,
+        radius: 0.08,
+        label: '课堂挖空 · 点击揭示右侧逻辑分支',
+      })
+    } else {
+      const firstLeafMidY = curY + leafH / 2
+      const lastLeafMidY = curY + (items.length - 1) * (leafH + leafGap) + leafH / 2
+      if (items.length > 1) {
+        primitives.push({
+          kind: 'line',
+          id: nextId('xr_b2_bus'),
+          x1: bus2X,
+          y1: Math.min(firstLeafMidY, bMidY),
+          x2: bus2X,
+          y2: Math.max(lastLeafMidY, bMidY),
+          stroke: pal.headBorder,
+          strokeWidth: 1.2,
+        })
+      }
+
+      items.forEach((leaf, lIdx) => {
+        const ly = curY + lIdx * (leafH + leafGap)
+        const lMidY = ly + leafH / 2
+        primitives.push({
+          kind: 'line',
+          id: nextId('xr_leaf_in'),
+          x1: bus2X,
+          y1: lMidY,
+          x2: leafX,
+          y2: lMidY,
+          stroke: pal.headBorder,
+          strokeWidth: 1.15,
+        })
+
+        primitives.push({
+          kind: 'rect',
+          id: nextId('xr_leaf_box'),
+          nodeId: node.id,
+          fieldKey: leaf.fieldKey,
+          x: leafX,
+          y: ly,
+          w: leafW,
+          h: leafH,
+          radius: 0.06,
+          fill: leaf.isFinal ? pal.finalBg : leaf.isFormula ? theme.surfaceAlt : theme.surface,
+          stroke: leaf.isFinal ? undefined : theme.border,
+          strokeWidth: leaf.isFinal ? 0 : 0.75,
+        })
+        addText(primitives, {
+          x: leafX + 0.14,
+          y: ly + 0.02,
+          w: leafW - 0.28,
+          h: leafH - 0.04,
+          text: leaf.text,
+          fontSize: (leaf.isFinal ? 10.5 : 9.8) * scale,
+          bold: Boolean(leaf.isFinal || leaf.isFormula),
+          mono: Boolean(leaf.isFormula),
+          color: leaf.isFinal ? pal.finalText : theme.textSecondary,
+          valign: 'middle',
+          lineSpacing: 1.2,
+          nodeId: node.id,
+          fieldKey: leaf.fieldKey,
+          maxLines: leafH >= 0.44 ? 2 : 1,
+        })
+      })
+    }
+
+    curY += bh + branchGap
+  })
+
+  // 一级竖向主总线
+  if (branchCenters.length > 0) {
+    primitives.push({
+      kind: 'line',
+      id: nextId('xr_b1_bus'),
+      x1: bus1X,
+      y1: Math.min(rootMidY, branchCenters[0]),
+      x2: bus1X,
+      y2: Math.max(rootMidY, branchCenters[branchCenters.length - 1]),
+      stroke: connColor,
+      strokeWidth: 1.6,
+    })
+  }
+
+  return scale
+}
+
+/* ======================== 布局 8：经典组织架构树（树形缩进） ======================== */
+function layoutXmindOrg(
+  primitives: VectorPrimitive[],
+  hitboxes: InteractiveHitbox[],
+  diagram: LessonDiagram,
+  theme: AcademicTheme,
+  opts: LayoutOptions,
+  baseScale: number,
+): number {
+  const nodes = diagram.nodes.slice(0, 5)
+  if (nodes.length === 0) return baseScale
+
+  const rootText = diagram.rootConcept || diagram.title
+  const rootW = Math.min(5.2, Math.max(3.2, measureTextWidthIn(rootText, 14.5) + 1.0))
+  const rootH = 0.64
+  const rootX = (SLIDE_W - rootW) / 2
+  const rootY = CONTENT_TOP + 0.04
+
+  primitives.push({
+    kind: 'rect',
+    id: nextId('org_root'),
+    fieldKey: 'diagram.rootConcept',
+    x: rootX,
+    y: rootY,
+    w: rootW,
+    h: rootH,
+    radius: 0.1,
+    fill: theme.primary,
+  })
+  addText(primitives, {
+    x: rootX + 0.16,
+    y: rootY + 0.04,
+    w: rootW - 0.32,
+    h: rootH - 0.08,
+    text: rootText,
+    fontSize: 14 * baseScale,
+    bold: true,
+    color: theme.primaryText,
+    align: 'center',
+    valign: 'middle',
+    fieldKey: 'diagram.rootConcept',
+    maxLines: 2,
+  })
+
+  const busY = rootY + rootH + 0.22
+  const headY = busY + 0.22
+  const headH = 0.62
+  const colGap = 0.24
+  const colW = (CONTENT_W - colGap * (nodes.length - 1)) / nodes.length
+  const scale = Math.min(baseScale, nodes.length >= 5 ? 0.85 : nodes.length === 4 ? 0.92 : 1.0)
+
+  // 主干与水平分叉线
+  const rootMidX = SLIDE_W / 2
+  primitives.push({
+    kind: 'line',
+    id: nextId('org_stem'),
+    x1: rootMidX,
+    y1: rootY + rootH,
+    x2: rootMidX,
+    y2: busY,
+    stroke: theme.connector,
+    strokeWidth: 1.6,
+  })
+  if (nodes.length > 1) {
+    primitives.push({
+      kind: 'line',
+      id: nextId('org_bus'),
+      x1: MARGIN_X + colW / 2,
+      y1: busY,
+      x2: MARGIN_X + (nodes.length - 1) * (colW + colGap) + colW / 2,
+      y2: busY,
+      stroke: theme.connector,
+      strokeWidth: 1.6,
+    })
+  }
+
+  const childrenTopY = headY + headH + 0.22
+  const childrenAvailH = CONTENT_BOTTOM - childrenTopY - 0.06
+
+  nodes.forEach((node, idx) => {
+    const pal = getReasoningPalette(node, theme)
+    const cx = MARGIN_X + idx * (colW + colGap)
+    const midX = cx + colW / 2
+    const masked = isNodeMasked(node, opts)
+
+    hitboxes.push({
+      nodeId: node.id,
+      x: cx,
+      y: headY,
+      w: colW,
+      h: CONTENT_BOTTOM - headY - 0.06,
+      masked,
+    })
+
+    // 垂直落入分支头
+    primitives.push({
+      kind: 'line',
+      id: nextId('org_drop'),
+      x1: midX,
+      y1: busY,
+      x2: midX,
+      y2: headY,
+      stroke: theme.connector,
+      strokeWidth: 1.5,
+    })
+
+    // 一级分支头（实心/描边语义框）
+    primitives.push({
+      kind: 'rect',
+      id: nextId('org_head'),
+      nodeId: node.id,
+      fieldKey: `node.${node.id}.title`,
+      x: cx,
+      y: headY,
+      w: colW,
+      h: headH,
+      radius: 0.09,
+      fill: pal.headBg,
+      stroke: pal.headBorder,
+      strokeWidth: 1.5,
+    })
+    addText(primitives, {
+      x: cx + 0.1,
+      y: headY + 0.03,
+      w: colW - 0.2,
+      h: headH - 0.06,
+      text: node.title,
+      fontSize: 12 * scale,
+      bold: true,
+      color: pal.headText,
+      align: 'center',
+      valign: 'middle',
+      nodeId: node.id,
+      fieldKey: `node.${node.id}.title`,
+      maxLines: 2,
+    })
+
+    // 二级树形缩进子项
+    const children: Array<{ text: string; fieldKey: string; isFinal?: boolean; isFormula?: boolean }> = []
+    if (node.formula) children.push({ text: node.formula, fieldKey: `node.${node.id}.formula`, isFormula: true })
+    node.points.slice(0, 4).forEach((pt, pIdx) => {
+      children.push({ text: pt, fieldKey: `node.${node.id}.point.${pIdx}` })
+    })
+    if (node.conclusion?.trim()) {
+      children.push({ text: node.conclusion.trim(), fieldKey: `node.${node.id}.conclusion`, isFinal: true })
+    }
+
+    const trunkX = cx + 0.16
+    const itemX = trunkX + 0.2
+    const itemW = colW - 0.36
+
+    if (masked) {
+      primitives.push({
+        kind: 'line',
+        id: nextId('org_m_stem'),
+        x1: trunkX,
+        y1: headY + headH,
+        x2: trunkX,
+        y2: childrenTopY + 0.6,
+        stroke: pal.headBorder,
+        strokeWidth: 1.3,
+        dash: 'dash',
+      })
+      primitives.push({
+        kind: 'mask',
+        id: nextId('org_mask'),
+        nodeId: node.id,
+        x: itemX,
+        y: childrenTopY,
+        w: itemW,
+        h: Math.min(2.2, childrenAvailH),
+        radius: 0.08,
+        label: '点击揭示树形要点',
+      })
+      return
+    }
+
+    if (children.length === 0) return
+    const cGap = 0.14
+    const itemH = Math.min(0.95, (childrenAvailH - cGap * (children.length - 1)) / children.length)
+    const lastCenterY = childrenTopY + (children.length - 1) * (itemH + cGap) + itemH / 2
+
+    // 左侧垂直树形主干线
+    primitives.push({
+      kind: 'line',
+      id: nextId('org_trunk'),
+      x1: trunkX,
+      y1: headY + headH,
+      x2: trunkX,
+      y2: lastCenterY,
+      stroke: pal.headBorder,
+      strokeWidth: 1.35,
+    })
+
+    children.forEach((child, cIdx) => {
+      const iy = childrenTopY + cIdx * (itemH + cGap)
+      const iMidY = iy + itemH / 2
+
+      // 横向树枝短连线
+      primitives.push({
+        kind: 'line',
+        id: nextId('org_twig'),
+        x1: trunkX,
+        y1: iMidY,
+        x2: itemX,
+        y2: iMidY,
+        stroke: pal.headBorder,
+        strokeWidth: 1.25,
+      })
+
+      primitives.push({
+        kind: 'rect',
+        id: nextId('org_child'),
+        nodeId: node.id,
+        fieldKey: child.fieldKey,
+        x: itemX,
+        y: iy,
+        w: itemW,
+        h: itemH,
+        radius: 0.07,
+        fill: child.isFinal ? pal.finalBg : child.isFormula ? theme.surfaceAlt : theme.surface,
+        stroke: child.isFinal ? undefined : theme.border,
+        strokeWidth: child.isFinal ? 0 : 0.8,
+      })
+      addText(primitives, {
+        x: itemX + 0.1,
+        y: iy + 0.04,
+        w: itemW - 0.2,
+        h: itemH - 0.08,
+        text: child.text,
+        fontSize: (child.isFinal ? 10.2 : 9.6) * scale,
+        bold: Boolean(child.isFinal || child.isFormula),
+        mono: Boolean(child.isFormula),
+        color: child.isFinal ? pal.finalText : theme.textSecondary,
+        align: child.isFinal ? 'center' : 'left',
+        valign: 'middle',
+        lineSpacing: 1.26,
+        nodeId: node.id,
+        fieldKey: child.fieldKey,
+        maxLines: Math.max(1, Math.floor((itemH - 0.08) / lineHeightIn(9.8 * scale, 1.26))),
+      })
+    })
+  })
+
+  return scale
+}
+
+/* ======================== 布局 9：因果鱼骨图（Fishbone） ======================== */
+function layoutFishbone(
+  primitives: VectorPrimitive[],
+  hitboxes: InteractiveHitbox[],
+  diagram: LessonDiagram,
+  theme: AcademicTheme,
+  opts: LayoutOptions,
+  baseScale: number,
+): number {
+  const nodes = diagram.nodes.slice(0, 6)
+  if (nodes.length === 0) return baseScale
+
+  const spineY = CONTENT_TOP + CONTENT_H / 2
+  const headW = 2.48
+  const headH = 1.68
+  const headX = SLIDE_W - MARGIN_X - headW
+  const headY = spineY - headH / 2
+
+  // 鱼尾装饰小横杠 + 主脊柱粗箭头指向右侧「核心结果鱼头」
+  primitives.push({
+    kind: 'line',
+    id: nextId('fb_spine'),
+    x1: MARGIN_X + 0.08,
+    y1: spineY,
+    x2: headX - 0.06,
+    y2: spineY,
+    stroke: theme.primary,
+    strokeWidth: 2.6,
+    arrowEnd: true,
+  })
+
+  // 右侧结果鱼头大框
+  primitives.push({
+    kind: 'rect',
+    id: nextId('fb_head'),
+    fieldKey: 'diagram.rootConcept',
+    x: headX,
+    y: headY,
+    w: headW,
+    h: headH,
+    radius: 0.16,
+    fill: theme.primary,
+  })
+  addText(primitives, {
+    x: headX + 0.16,
+    y: headY + 0.12,
+    w: headW - 0.32,
+    h: headH - 0.24,
+    text: diagram.rootConcept || diagram.title,
+    fontSize: 13.5 * baseScale,
+    bold: true,
+    color: theme.primaryText,
+    align: 'center',
+    valign: 'middle',
+    lineSpacing: 1.3,
+    fieldKey: 'diagram.rootConcept',
+    maxLines: 4,
+  })
+
+  // 上下交替排列鱼骨归因卡片（最多上 3 下 3）
+  const topNodes = nodes.filter((_, i) => i % 2 === 0)
+  const botNodes = nodes.filter((_, i) => i % 2 === 1)
+  const boneAreaW = headX - MARGIN_X - 0.36
+  const maxPerRow = Math.max(topNodes.length, botNodes.length, 1)
+  const colGap = 0.22
+  const cardW = Math.min(3.15, (boneAreaW - colGap * (maxPerRow - 1)) / maxPerRow)
+  const cardH = (CONTENT_H - 0.72) / 2 // 约 2.5 in
+
+  let scale = baseScale
+  while (scale > 0.72) {
+    const maxNeed = Math.max(...nodes.map((n) => estimateCardHeight(n, cardW, scale)))
+    if (maxNeed <= cardH + 0.12) break
+    scale -= 0.05
+  }
+
+  const drawRow = (rowNodes: DiagramNode[], isTop: boolean) => {
+    const offsetX = isTop ? 0 : Math.min(0.32, boneAreaW * 0.04)
+    const rowSpan = rowNodes.length * cardW + Math.max(0, rowNodes.length - 1) * colGap
+    const startX = MARGIN_X + offsetX + Math.max(0, (boneAreaW - offsetX - rowSpan) / 2)
+    const cy = isTop ? CONTENT_TOP + 0.04 : spineY + 0.34
+
+    rowNodes.forEach((node, idx) => {
+      const emp = getEmphasisAccent(node, theme)
+      const cx = startX + idx * (cardW + colGap)
+      const cardAttachX = cx + cardW * 0.62
+      const spineAttachX = Math.min(headX - 0.22, cardAttachX + 0.36)
+
+      // 经典斜向鱼骨支线（从归因卡斜指向右侧脊柱！）
+      primitives.push({
+        kind: 'line',
+        id: nextId('fb_rib'),
+        x1: cardAttachX,
+        y1: isTop ? cy + cardH : cy,
+        x2: spineAttachX,
+        y2: spineY,
+        stroke: emp.bar,
+        strokeWidth: 1.7,
+      })
+      primitives.push({
+        kind: 'circle',
+        id: nextId('fb_joint'),
+        nodeId: node.id,
+        cx: spineAttachX,
+        cy: spineY,
+        r: 0.065,
+        fill: emp.bar,
+      })
+
+      renderAcademicCard(
+        primitives,
+        hitboxes,
+        node,
+        { x: cx, y: cy, w: cardW, h: cardH },
+        theme,
+        opts,
+        scale,
+        { stripePosition: 'top' },
+      )
+    })
+  }
+
+  drawRow(topNodes, true)
+  drawRow(botNodes, false)
+
+  return scale
+}
+
 const LAYOUT_NAMES = {
+  reasoning_tree: 'XMind 归谬逻辑',
+  xmind_right: 'XMind 向右逻辑图',
+  xmind_org: '组织架构树',
+  fishbone: '因果鱼骨图',
   hierarchy_tree: '知识层级树',
-  reasoning_tree: 'XMind 逻辑推理',
   logic_flow: '因果推导链',
   compare_matrix: '概念辨析矩阵',
   timeline_evo: '演进时间轴',
@@ -2190,6 +2843,15 @@ export function buildVectorScene(
       break
     case 'reasoning_tree':
       finalScale = layoutReasoningTree(primitives, hitboxes, diagram, theme, opts, baseScale)
+      break
+    case 'xmind_right':
+      finalScale = layoutXmindRight(primitives, hitboxes, diagram, theme, opts, baseScale)
+      break
+    case 'xmind_org':
+      finalScale = layoutXmindOrg(primitives, hitboxes, diagram, theme, opts, baseScale)
+      break
+    case 'fishbone':
+      finalScale = layoutFishbone(primitives, hitboxes, diagram, theme, opts, baseScale)
       break
     case 'logic_flow':
       finalScale = layoutLogicFlow(primitives, hitboxes, diagram, theme, opts, baseScale)

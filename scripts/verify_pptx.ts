@@ -10,6 +10,9 @@ import type { DiagramLayoutType } from '../src/types/lesson'
 
 const ALL_LAYOUTS: DiagramLayoutType[] = [
   'reasoning_tree',
+  'xmind_right',
+  'xmind_org',
+  'fishbone',
   'board_layout',
   'hierarchy_tree',
   'logic_flow',
@@ -43,8 +46,8 @@ async function main() {
   assert(mdPkg.diagram.nodes.length === 2, `Markdown 应解析出 2 条分支`)
   console.log(`✅ Markdown 公式美化（${f1} | ${f2} | ${f3}）与 0 秒逻辑图直转全部通过`)
 
-  // 1. 校验 6 套示范课 × 6 种图型 = 36 组场景的 16:9 边界与纯净 SVG
-  console.log('\n--- [1/3] 校验 36 组教学场景（6 示范课 × 6 图型）几何边界与纯净 SVG ---')
+  // 1. 校验 6 套示范课 × 9 种图型 = 54 组场景的 16:9 边界与纯净 SVG
+  console.log('\n--- [1/3] 校验 54 组教学场景（6 示范课 × 9 图型）几何边界与纯净 SVG ---')
   for (const preset of PRESET_LESSONS) {
     for (const layout of ALL_LAYOUTS) {
       const scene = buildVectorScene(preset.diagram, preset.meta, {
@@ -61,13 +64,13 @@ async function main() {
       assert(svg.includes('<svg ') && svg.includes('</svg>'), `${preset.id} × ${layout} SVG 结构完整`)
     }
   }
-  console.log(`✅ 36 组场景（6 示范课 × 6 图型含 XMind 逻辑推理图）校验完成`)
+  console.log(`✅ 54 组场景（6 示范课 × 9 图型含 XMind 向右/组织树/因果鱼骨图）校验完成`)
 
   // 2. 生成真实 PPTX 样本并逐一解包验证 OOXML 兼容性规范
   const outDir = path.resolve(process.cwd(), 'qa-exports')
   fs.mkdirSync(outDir, { recursive: true })
 
-  console.log('\n--- [2/3] 生成真实 PPTX（含 XMind 逻辑推理图）并解包核查 OOXML ---')
+  console.log('\n--- [2/3] 生成真实 PPTX（含全部新增图型）并解包核查 OOXML ---')
   const jobs: Array<{
     presetIdx: number
     mode: PptxExportMode
@@ -75,10 +78,10 @@ async function main() {
     themeId: 'swiss_editorial' | 'oxford_academic' | 'obsidian_board' | 'mono_print'
   }> = [
     { presetIdx: 0, mode: 'dual_board', layout: 'reasoning_tree', themeId: 'swiss_editorial' },
-    { presetIdx: 1, mode: 'dual_board', layout: 'board_layout', themeId: 'swiss_editorial' },
-    { presetIdx: 2, mode: 'full_pack', layout: 'hierarchy_tree', themeId: 'oxford_academic' },
+    { presetIdx: 1, mode: 'dual_board', layout: 'xmind_right', themeId: 'swiss_editorial' },
+    { presetIdx: 2, mode: 'full_pack', layout: 'xmind_org', themeId: 'oxford_academic' },
     { presetIdx: 3, mode: 'single_board', layout: 'compare_matrix', themeId: 'obsidian_board' },
-    { presetIdx: 4, mode: 'dual_board', layout: 'timeline_evo', themeId: 'swiss_editorial' },
+    { presetIdx: 4, mode: 'dual_board', layout: 'fishbone', themeId: 'swiss_editorial' },
     { presetIdx: 5, mode: 'mono_worksheet', layout: 'logic_flow', themeId: 'mono_print' },
   ]
 
