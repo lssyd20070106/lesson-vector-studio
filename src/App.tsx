@@ -15,6 +15,7 @@ import {
   LayoutGrid,
   Maximize2,
   Minimize2,
+  Network,
   Printer,
   RotateCcw,
   Settings2,
@@ -56,6 +57,7 @@ const LAYOUT_META: Array<{
   hint: string
   icon: typeof GitBranch
 }> = [
+  { id: 'reasoning_tree', label: 'XMind 逻辑推理', hint: '红排除/绿成立多分支归谬与分类推导树', icon: Network },
   { id: 'board_layout', label: '课堂主板书', hint: '左主板书 + 右副板书公式/易错', icon: Columns3 },
   { id: 'hierarchy_tree', label: '知识层级树', hint: '母概念向下/向右正交拆解', icon: GitBranch },
   { id: 'logic_flow', label: '因果推导链', hint: '带编号与连接词的步骤机制链', icon: Workflow },

@@ -3,6 +3,7 @@ export type ClassLevel = 'foundation' | 'standard' | 'honors'
 
 export type DiagramLayoutType =
   | 'hierarchy_tree'
+  | 'reasoning_tree'
   | 'logic_flow'
   | 'compare_matrix'
   | 'timeline_evo'
@@ -31,6 +32,8 @@ export interface DiagramNode {
   stageLabel?: string
   /** 用于 logic_flow 的步骤间连接词（指向下一节点） */
   nextLabel?: string
+  /** 用于 reasoning_tree 的实心终局结论框（留空时自动取 points 最后一条） */
+  conclusion?: string
 }
 
 export interface BoardSideNote {

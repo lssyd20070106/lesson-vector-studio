@@ -1,3 +1,4 @@
+import { normalizeAcademicText } from './markdownFormula'
 import { ACADEMIC_THEMES, type AcademicTheme } from './themes'
 import {
   SLIDE_H,
@@ -141,8 +142,9 @@ function addText(
     maxLines?: number
   },
 ): number {
+  const cleanText = normalizeAcademicText(params.text)
   const ls = params.lineSpacing ?? 1.35
-  let lines = wrapText(params.text, params.w, params.fontSize)
+  let lines = wrapText(cleanText, params.w, params.fontSize)
   if (params.maxLines && lines.length > params.maxLines) {
     lines = lines.slice(0, params.maxLines)
     const last = lines[lines.length - 1]
@@ -520,19 +522,19 @@ function estimateCardHeight(node: DiagramNode, w: number, scale: number, hasInde
   const innerW = w - 0.34
   let h = 0.24 // 上下 padding + stripe + divider
   const titleW = node.tag ? Math.max(0.9, innerW - 1.0) : innerW
-  const titleLines = wrapText(node.title, titleW - (hasIndex ? 0.35 : 0), 12.5 * scale)
+  const titleLines = wrapText(normalizeAcademicText(node.title), titleW - (hasIndex ? 0.35 : 0), 12.5 * scale)
   h += Math.max(titleLines.length * lineHeightIn(12.5 * scale, 1.25), hasIndex ? 0.28 : 0.22) + 0.12
 
   if (node.formula) {
-    const fl = wrapText(node.formula, innerW - 0.18, 9.5 * scale)
+    const fl = wrapText(normalizeAcademicText(node.formula), innerW - 0.18, 9.5 * scale)
     h += Math.min(2, fl.length) * lineHeightIn(9.5 * scale, 1.25) + 0.18
   }
   if (node.summary) {
-    const sl = wrapText(node.summary, innerW, 9.5 * scale)
+    const sl = wrapText(normalizeAcademicText(node.summary), innerW, 9.5 * scale)
     h += Math.min(2, sl.length) * lineHeightIn(9.5 * scale, 1.28) + 0.08
   }
   for (const pt of node.points) {
-    const pl = wrapText(pt, innerW - 0.14, 10 * scale)
+    const pl = wrapText(normalizeAcademicText(pt), innerW - 0.14, 10 * scale)
     h += pl.length * lineHeightIn(10 * scale, 1.3) + 0.055
   }
   return Math.max(1.35, h + 0.1)
@@ -1683,8 +1685,422 @@ function layoutBoardStructure(
   return scale
 }
 
+/* ======================== 布局 6：XMind 风格多分支逻辑推理图 ======================== */
+interface ReasoningBranchPalette {
+  headBg: string
+  headBorder: string
+  headText: string
+  midNeutralBg: string
+  midNeutralText: string
+  midTintBg: string
+  midTintText: string
+  finalBg: string
+  finalText: string
+}
+
+function getReasoningPalette(node: DiagramNode, theme: AcademicTheme): ReasoningBranchPalette {
+  if (theme.id === 'mono_print') {
+    const isWarn = node.emphasis === 'warning'
+    const isKey = node.emphasis === 'key'
+    return {
+      headBg: '#FFFFFF',
+      headBorder: '#111111',
+      headText: '#111111',
+      midNeutralBg: '#F4F4F5',
+      midNeutralText: '#18181B',
+      midTintBg: isWarn ? '#E4E4E7' : '#EFEFEF',
+      midTintText: '#111111',
+      finalBg: isKey ? '#111111' : isWarn ? '#3F3F46' : '#27272A',
+      finalText: '#FFFFFF',
+    }
+  }
+
+  if (theme.isDark) {
+    if (node.emphasis === 'warning') {
+      return {
+        headBg: '#3B181E',
+        headBorder: '#F87171',
+        headText: '#FCA5A5',
+        midNeutralBg: '#1F2937',
+        midNeutralText: '#E2E8F0',
+        midTintBg: '#351B20',
+        midTintText: '#FCA5A5',
+        finalBg: '#DC2626',
+        finalText: '#FFFFFF',
+      }
+    }
+    if (node.emphasis === 'key') {
+      return {
+        headBg: '#133224',
+        headBorder: '#34D399',
+        headText: '#6EE7B7',
+        midNeutralBg: '#1F2937',
+        midNeutralText: '#E2E8F0',
+        midTintBg: '#152E23',
+        midTintText: '#6EE7B7',
+        finalBg: '#15803D',
+        finalText: '#FFFFFF',
+      }
+    }
+    return {
+      headBg: '#172A45',
+      headBorder: '#60A5FA',
+      headText: '#93C5FD',
+      midNeutralBg: '#1F2937',
+      midNeutralText: '#E2E8F0',
+      midTintBg: '#1A2B42',
+      midTintText: '#93C5FD',
+      finalBg: '#2563EB',
+      finalText: '#FFFFFF',
+    }
+  }
+
+  // 浅色主题：还原经典 XMind 归谬/分类推理图的红（矛盾排除）/ 绿（确定成立）/ 蓝（中性讨论）语义阶梯
+  if (node.emphasis === 'warning') {
+    return {
+      headBg: '#FEF2F2',
+      headBorder: '#DC2626',
+      headText: '#DC2626',
+      midNeutralBg: '#F1F3F5',
+      midNeutralText: '#1E293B',
+      midTintBg: '#FCECEC',
+      midTintText: '#C81E1E',
+      finalBg: '#D92323',
+      finalText: '#FFFFFF',
+    }
+  }
+  if (node.emphasis === 'key') {
+    return {
+      headBg: '#ECFDF5',
+      headBorder: '#16A34A',
+      headText: '#15803D',
+      midNeutralBg: '#F1F3F5',
+      midNeutralText: '#1E293B',
+      midTintBg: '#EBF8EE',
+      midTintText: '#15803D',
+      finalBg: '#16803C',
+      finalText: '#FFFFFF',
+    }
+  }
+  return {
+    headBg: '#EFF6FF',
+    headBorder: '#2563EB',
+    headText: '#1D4ED8',
+    midNeutralBg: '#F1F3F5',
+    midNeutralText: '#1E293B',
+    midTintBg: '#E8F1FE',
+    midTintText: '#1D4ED8',
+    finalBg: '#1E40AF',
+    finalText: '#FFFFFF',
+  }
+}
+
+function layoutReasoningTree(
+  primitives: VectorPrimitive[],
+  hitboxes: InteractiveHitbox[],
+  diagram: LessonDiagram,
+  theme: AcademicTheme,
+  opts: LayoutOptions,
+  baseScale: number,
+): number {
+  const branches = diagram.nodes.slice(0, 5)
+  if (branches.length === 0) return baseScale
+
+  // 外部素雅画板容器框（还原参考图简洁白/微底外框质感）
+  primitives.push({
+    kind: 'rect',
+    id: nextId('rt_frame'),
+    x: MARGIN_X,
+    y: CONTENT_TOP,
+    w: CONTENT_W,
+    h: CONTENT_H,
+    radius: 0.14,
+    fill: theme.surface,
+    stroke: theme.border,
+    strokeWidth: 0.85,
+  })
+
+  const padX = 0.45
+  const padTop = 0.24
+  const padBot = 0.28
+  const innerW = CONTENT_W - padX * 2
+  const n = branches.length
+
+  // 解析每条分支的纵向步骤列表：[分支假设头, ...中间推理步, 终局结论框]
+  const branchSteps = branches.map((node) => {
+    const rawMid: string[] = []
+    if (node.formula) rawMid.push(node.formula)
+    rawMid.push(...node.points)
+
+    let conclusion = node.conclusion?.trim()
+    let intermediates = rawMid
+    if (!conclusion && rawMid.length >= 2) {
+      conclusion = rawMid[rawMid.length - 1]
+      intermediates = rawMid.slice(0, -1)
+    } else if (!conclusion && rawMid.length === 1) {
+      conclusion = rawMid[0]
+      intermediates = []
+    }
+    // 控制单支最多 4 个中间步 + 1 结论 + 1 头 = 6 层，避免过度压缩
+    if (intermediates.length > 4) {
+      intermediates = intermediates.slice(0, 4)
+    }
+    return {
+      node,
+      head: node.title,
+      intermediates,
+      conclusion: conclusion || '得出结论',
+    }
+  })
+
+  const maxDepth = Math.max(...branchSteps.map((b) => 2 + b.intermediates.length))
+
+  // 顶部根节点胶囊（浅灰蓝底 + 中灰蓝描边 + 居中大字）
+  const rootText = diagram.rootConcept || diagram.title
+  const rootW = Math.min(5.4, Math.max(3.6, measureTextWidthIn(rootText, 15.5) + 1.1))
+  const rootH = 0.66
+  const rootX = (SLIDE_W - rootW) / 2
+  const rootY = CONTENT_TOP + padTop
+
+  const rootBg = theme.isDark ? '#1E293B' : '#F1F4F8'
+  const rootStroke = theme.isDark ? '#64748B' : '#64748B'
+  const connectorColor = theme.isDark ? '#64748B' : '#8596AC'
+
+  primitives.push({
+    kind: 'rect',
+    id: nextId('rt_root'),
+    x: rootX,
+    y: rootY,
+    w: rootW,
+    h: rootH,
+    radius: 0.12,
+    fill: rootBg,
+    stroke: rootStroke,
+    strokeWidth: 1.5,
+  })
+  addText(primitives, {
+    x: rootX + 0.18,
+    y: rootY + 0.04,
+    w: rootW - 0.36,
+    h: rootH - 0.08,
+    text: rootText,
+    fontSize: 15 * Math.min(1.05, baseScale),
+    bold: true,
+    color: theme.text,
+    align: 'center',
+    valign: 'middle',
+    maxLines: 2,
+  })
+
+  // 计算分支列几何（2 列时聚拢居中，像 XMind 原图一样舒展不拉太长！）
+  const maxColW = n === 2 ? 4.35 : n === 3 ? 3.55 : n === 4 ? 2.72 : 2.18
+  const colGap = n === 2 ? 0.92 : n === 3 ? 0.42 : 0.26
+  const colW = Math.min(maxColW, (innerW - colGap * (n - 1)) / n)
+  const totalColsW = colW * n + colGap * (n - 1)
+  const startColsX = (SLIDE_W - totalColsW) / 2
+
+  const busY = rootY + rootH + 0.22
+  const branchTopY = busY + 0.22
+  const branchAvailH = CONTENT_TOP + CONTENT_H - padBot - branchTopY
+
+  // 顶部正交 T 型分叉总线
+  const rootMidX = SLIDE_W / 2
+  primitives.push({
+    kind: 'line',
+    id: nextId('rt_stem'),
+    x1: rootMidX,
+    y1: rootY + rootH,
+    x2: rootMidX,
+    y2: busY,
+    stroke: connectorColor,
+    strokeWidth: 1.8,
+  })
+  if (n > 1) {
+    const firstCx = startColsX + colW / 2
+    const lastCx = startColsX + (n - 1) * (colW + colGap) + colW / 2
+    primitives.push({
+      kind: 'line',
+      id: nextId('rt_bus'),
+      x1: firstCx,
+      y1: busY,
+      x2: lastCx,
+      y2: busY,
+      stroke: connectorColor,
+      strokeWidth: 1.8,
+    })
+  }
+
+  // 自适应缩放字号与胶囊高度
+  const stepGap = maxDepth >= 5 ? 0.22 : 0.32
+  const idealBoxH = (branchAvailH - stepGap * (maxDepth - 1)) / maxDepth
+  const boxH = Math.min(0.84, Math.max(0.54, idealBoxH))
+  const scale = Math.min(baseScale, n >= 4 ? 0.88 : maxDepth >= 5 ? 0.9 : 1.0)
+
+  branchSteps.forEach((branch, colIdx) => {
+    const { node, head, intermediates, conclusion } = branch
+    const pal = getReasoningPalette(node, theme)
+    const cx = startColsX + colIdx * (colW + colGap)
+    const centerX = cx + colW / 2
+    const masked = isNodeMasked(node, opts)
+
+    // 分支垂直入线
+    primitives.push({
+      kind: 'line',
+      id: nextId('rt_drop'),
+      x1: centerX,
+      y1: busY,
+      x2: centerX,
+      y2: branchTopY,
+      stroke: connectorColor,
+      strokeWidth: 1.8,
+    })
+
+    // 计算当前分支每一步的纵坐标（底部终局结论对齐最底部，视觉工整）
+    const totalBoxes = 2 + intermediates.length
+    const localGap =
+      totalBoxes > 1
+        ? Math.min(0.42, (branchAvailH - boxH * totalBoxes) / (totalBoxes - 1))
+        : 0
+
+    const branchTotalH = boxH * totalBoxes + localGap * (totalBoxes - 1)
+    hitboxes.push({
+      nodeId: node.id,
+      x: cx,
+      y: branchTopY,
+      w: colW,
+      h: branchTotalH,
+      masked,
+    })
+
+    const drawStepBox = (
+      stepIdx: number,
+      text: string,
+      style: {
+        fill: string
+        stroke?: string
+        strokeWidth?: number
+        color: string
+        bold?: boolean
+        fontSize: number
+      },
+      isMaskedBox = false,
+    ) => {
+      const y = branchTopY + stepIdx * (boxH + localGap)
+
+      // 与上一步的垂直中心连接线
+      if (stepIdx > 0) {
+        const prevBottom = branchTopY + (stepIdx - 1) * (boxH + localGap) + boxH
+        primitives.push({
+          kind: 'line',
+          id: nextId('rt_vlink'),
+          x1: centerX,
+          y1: prevBottom,
+          x2: centerX,
+          y2: y,
+          stroke: connectorColor,
+          strokeWidth: 1.8,
+        })
+      }
+
+      if (isMaskedBox) {
+        primitives.push({
+          kind: 'mask',
+          id: nextId('rt_mask'),
+          nodeId: node.id,
+          x: cx,
+          y,
+          w: colW,
+          h: boxH,
+          radius: 0.1,
+          label: '课堂提问 · 点击揭示推理结论',
+        })
+        return
+      }
+
+      primitives.push({
+        kind: 'rect',
+        id: nextId('rt_box'),
+        nodeId: node.id,
+        x: cx,
+        y,
+        w: colW,
+        h: boxH,
+        radius: 0.1,
+        fill: style.fill,
+        stroke: style.stroke,
+        strokeWidth: style.strokeWidth,
+      })
+
+      addText(primitives, {
+        x: cx + 0.14,
+        y: y + 0.04,
+        w: colW - 0.28,
+        h: boxH - 0.08,
+        text,
+        fontSize: style.fontSize,
+        bold: style.bold,
+        color: style.color,
+        align: 'center',
+        valign: 'middle',
+        lineSpacing: 1.24,
+        nodeId: node.id,
+        maxLines: 2,
+      })
+    }
+
+    // 1. 分支假设头（浅语义底 + 语义边框 + 语义粗字）
+    drawStepBox(0, head, {
+      fill: pal.headBg,
+      stroke: pal.headBorder,
+      strokeWidth: 1.5,
+      color: pal.headText,
+      bold: true,
+      fontSize: 13.5 * scale,
+    })
+
+    // 2. 中间推理步骤（前段极简浅灰底，临门一脚转淡语义底色）
+    intermediates.forEach((stepText, i) => {
+      const isLastMid = i === intermediates.length - 1 && intermediates.length >= 2
+      drawStepBox(
+        i + 1,
+        stepText,
+        isLastMid
+          ? {
+              fill: pal.midTintBg,
+              color: pal.midTintText,
+              bold: false,
+              fontSize: 11.5 * scale,
+            }
+          : {
+              fill: pal.midNeutralBg,
+              color: pal.midNeutralText,
+              bold: false,
+              fontSize: 11.5 * scale,
+            },
+        masked && isLastMid,
+      )
+    })
+
+    // 3. 终局结论框（实心高饱和语义色 + 纯白加粗居中字；挖空模式自动遮罩提问！）
+    drawStepBox(
+      1 + intermediates.length,
+      conclusion,
+      {
+        fill: pal.finalBg,
+        color: pal.finalText,
+        bold: true,
+        fontSize: 13.5 * scale,
+      },
+      masked,
+    )
+  })
+
+  return scale
+}
+
 const LAYOUT_NAMES = {
   hierarchy_tree: '知识层级树',
+  reasoning_tree: 'XMind 逻辑推理',
   logic_flow: '因果推导链',
   compare_matrix: '概念辨析矩阵',
   timeline_evo: '演进时间轴',
@@ -1709,6 +2125,9 @@ export function buildVectorScene(
   switch (opts.layout) {
     case 'hierarchy_tree':
       finalScale = layoutHierarchyTree(primitives, hitboxes, diagram, theme, opts, baseScale)
+      break
+    case 'reasoning_tree':
+      finalScale = layoutReasoningTree(primitives, hitboxes, diagram, theme, opts, baseScale)
       break
     case 'logic_flow':
       finalScale = layoutLogicFlow(primitives, hitboxes, diagram, theme, opts, baseScale)

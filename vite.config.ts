@@ -3,6 +3,17 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig, type Plugin } from 'vite'
 
+function deriveModelsEndpoint(chatEndpoint: string): string {
+  const cleaned = chatEndpoint.trim().replace(/\/+$/, '')
+  if (cleaned.endsWith('/chat/completions')) {
+    return cleaned.slice(0, -'/chat/completions'.length) + '/models'
+  }
+  if (cleaned.endsWith('/v1') || cleaned.endsWith('/v3') || cleaned.endsWith('/v4') || cleaned.endsWith('/openai')) {
+    return `${cleaned}/models`
+  }
+  return cleaned.replace(/\/completions$/, '/models')
+}
+
 function llmProxyPlugin(): Plugin {
   const handler = async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     if (req.url !== '/api/llm-proxy' || req.method !== 'POST') {
@@ -16,22 +27,45 @@ function llmProxyPlugin(): Plugin {
       }
       const raw = Buffer.concat(chunks).toString('utf8')
       const body = JSON.parse(raw) as {
+        action?: 'chat' | 'list_models'
         endpoint: string
         apiKey: string
-        payload: Record<string, unknown>
+        payload?: Record<string, unknown>
       }
-      if (!body.endpoint || !body.payload) {
+      if (!body.endpoint) {
         res.statusCode = 400
         res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify({ error: '缺少 endpoint 或 payload' }))
+        res.end(JSON.stringify({ error: '缺少 endpoint' }))
         return
       }
+
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
       }
       if (body.apiKey) {
         headers.Authorization = `Bearer ${body.apiKey}`
       }
+
+      if (body.action === 'list_models') {
+        const modelsUrl = deriveModelsEndpoint(body.endpoint)
+        const upstream = await fetch(modelsUrl, {
+          method: 'GET',
+          headers,
+        })
+        const text = await upstream.text()
+        res.statusCode = upstream.status
+        res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/json')
+        res.end(text)
+        return
+      }
+
+      if (!body.payload) {
+        res.statusCode = 400
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ error: '缺少 payload' }))
+        return
+      }
+
       const upstream = await fetch(body.endpoint, {
         method: 'POST',
         headers,

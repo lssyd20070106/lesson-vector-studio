@@ -247,7 +247,9 @@ export function NodeInspector({
 
                 <div className="grid grid-cols-2 gap-2">
                   <label className="block">
-                    <span className="mb-1 block text-[11px] font-medium text-[#78716C]">视觉层级</span>
+                    <span className="mb-1 block text-[11px] font-medium text-[#78716C]">
+                      视觉层级 / 推理语义
+                    </span>
                     <select
                       value={activeNode.emphasis ?? 'normal'}
                       onChange={(e) =>
@@ -255,9 +257,9 @@ export function NodeInspector({
                       }
                       className="w-full rounded-md border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs focus:border-[#C44D34] focus:outline-none"
                     >
-                      <option value="normal">标准主体</option>
-                      <option value="key">重点强调（主色标）</option>
-                      <option value="warning">易错警示（警示框）</option>
+                      <option value="normal">标准主体 / 蓝灰讨论</option>
+                      <option value="key">重点强调 / 翠绿成立</option>
+                      <option value="warning">易错警示 / 朱红排除</option>
                     </select>
                   </label>
                   <label className="block">
@@ -276,16 +278,31 @@ export function NodeInspector({
 
                 <label className="block">
                   <span className="mb-1 block text-[11px] font-medium text-[#78716C]">
-                    核心公式 / 关键表达式（Unicode 线性式）
+                    核心公式（支持直接写 LaTeX <code className="font-mono">$...$</code> 或 Unicode）
                   </span>
                   <input
                     type="text"
-                    placeholder="例：a = F合 / m 或 C6H12O6 → 2C2H5OH + 2CO2"
+                    placeholder="例：$\frac{QK^T}{\sqrt{d_k}}$ 或 $\neg(A \land B) \Leftrightarrow \neg A \lor \neg B$"
                     value={activeNode.formula ?? ''}
                     onChange={(e) =>
                       updateNode(activeNode.id, { formula: e.target.value || undefined })
                     }
                     className="w-full rounded-md border border-[#DFD9CE] bg-[#FAF8F4] px-2.5 py-1.5 font-mono text-xs focus:border-[#C44D34] focus:bg-white focus:outline-none"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[11px] font-medium text-[#78716C]">
+                    终局结论框（XMind 逻辑推理底部实心色块）
+                  </span>
+                  <input
+                    type="text"
+                    placeholder="例：产生矛盾，排除 / 小赵排名下降（留空则自动取最后一条要点）"
+                    value={activeNode.conclusion ?? ''}
+                    onChange={(e) =>
+                      updateNode(activeNode.id, { conclusion: e.target.value || undefined })
+                    }
+                    className="w-full rounded-md border border-[#DFD9CE] bg-white px-2.5 py-1.5 text-xs font-semibold focus:border-[#C44D34] focus:outline-none"
                   />
                 </label>
 
