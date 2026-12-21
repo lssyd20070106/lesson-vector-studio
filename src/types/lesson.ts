@@ -62,6 +62,9 @@ export interface DiagramNode {
   /** 用户在画布上手动拖动卡片微调的自由位置偏移（英寸），导出 PPTX/SVG 同步生效 */
   offsetX?: number
   offsetY?: number
+  /** 用户手动拖动连接线触点/交点的自由偏移（英寸），导出 PPTX/SVG 同步生效 */
+  anchorOffsetX?: number
+  anchorOffsetY?: number
 }
 
 export interface BoardSideNote {
@@ -224,6 +227,19 @@ export interface InteractiveHitbox {
   masked: boolean
 }
 
+/** 连接处可拖动触点（如鱼骨脊柱交点、时间轴圆点、树图/逻辑图分叉接点） */
+export interface DragHandle {
+  id: string
+  nodeId: string
+  axis: 'x' | 'y' | 'xy'
+  x: number
+  y: number
+  color: string
+  label: string
+  /** 是否始终可见小圆点（如鱼骨交点/时间轴圆点）；false 则悬停/选中时柔和显现 */
+  alwaysVisible?: boolean
+}
+
 export interface VectorScene {
   width: number
   height: number
@@ -232,6 +248,7 @@ export interface VectorScene {
   themeId: ThemeId
   primitives: VectorPrimitive[]
   hitboxes: InteractiveHitbox[]
+  handles: DragHandle[]
   /** 排版自检报告（溢出/缩放系数等） */
   metrics: {
     scaleFactor: number

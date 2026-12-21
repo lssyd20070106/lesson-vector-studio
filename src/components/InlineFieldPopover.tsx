@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react'
-import { Check, Eye, EyeOff, Plus, Trash2, X } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Check, Eye, EyeOff, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { NODE_COLOR_LIST } from '../engine/themes'
 import type { DiagramNode, LessonDiagram, NodeColorId } from '../types/lesson'
 
@@ -33,22 +33,71 @@ interface ResolvedField {
   onChange: (val: string) => void
 }
 
+/** 判断节点是否存在手动拖拽的卡片位置或连接触点偏移 */
+export function hasDiagramNodeOffset(node?: DiagramNode | null): boolean {
+  if (!node) return false
+  return (
+    (node.offsetX !== undefined && Math.abs(node.offsetX) > 0.01) ||
+    (node.offsetY !== undefined && Math.abs(node.offsetY) > 0.01) ||
+    (node.anchorOffsetX !== undefined && Math.abs(node.anchorOffsetX) > 0.01) ||
+    (node.anchorOffsetY !== undefined && Math.abs(node.anchorOffsetY) > 0.01)
+  )
+}
+
+/** 收集节点当前存在的所有精细挖空槽位（用于从“整卡挖空”平滑拆为局部挖空） */
+function getExpandableMaskSlots(node: DiagramNode, ensureSlot?: string): string[] {
+  const slots: string[] = node.points.map((_, idx) => `point.${idx}`)
+  if (node.formula) slots.push('formula')
+  if (node.conclusion) slots.push('conclusion')
+  if (ensureSlot && ensureSlot !== 'all' && !slots.includes(ensureSlot)) {
+    slots.push(ensureSlot)
+  }
+  return slots
+}
+
+/** 删除指定索引的要点，并同步清理/重排 maskedFields 中的 point.N 索引 */
+export function removePointAndReindexMasks(node: DiagramNode, removeIdx: number): Partial<DiagramNode> {
+  const nextPoints = node.points.filter((_, idx) => idx !== removeIdx)
+  if (!node.maskedFields || node.maskedFields.length === 0) {
+    return { points: nextPoints }
+  }
+  const nextFields: string[] = []
+  for (const slot of node.maskedFields) {
+    if (!slot.startsWith('point.')) {
+      nextFields.push(slot)
+      continue
+    }
+    const n = Number(slot.slice('point.'.length))
+    if (Number.isNaN(n)) continue
+    if (n === removeIdx) continue
+    nextFields.push(n > removeIdx ? `point.${n - 1}` : slot)
+  }
+  return {
+    points: nextPoints,
+    maskedFields: nextFields,
+    masked: nextFields.length > 0,
+  }
+}
+
 /** 通用工具：精准切换节点内某一槽位的挖空状态 */
 export function toggleNodeMaskSlot(node: DiagramNode, slot: string): Partial<DiagramNode> {
+  const isWholeCard = Boolean(
+    (node.maskedFields && node.maskedFields.includes('all')) ||
+      (!node.maskedFields?.length && node.masked),
+  )
+
   if (slot === 'all') {
-    const isAll = Boolean(
-      (node.maskedFields && node.maskedFields.includes('all')) ||
-        (!node.maskedFields?.length && node.masked),
-    )
-    if (isAll) {
+    if (isWholeCard) {
       return { masked: false, maskedFields: [] }
     }
     return { masked: true, maskedFields: ['all'] }
   }
 
-  // 如果之前是整卡挖空但没有明细列表，展开现有精细列表再切换目标项
+  // 如果之前是整卡挖空，展开现有精细槽位列表后再取消目标项，避免“取消挖空”反而只挖空目标项
   let current: string[] = []
-  if (node.maskedFields && node.maskedFields.length > 0) {
+  if (isWholeCard) {
+    current = getExpandableMaskSlots(node, slot)
+  } else if (node.maskedFields && node.maskedFields.length > 0) {
     current = node.maskedFields.filter((s) => s !== 'all')
   }
 
@@ -65,8 +114,11 @@ export function isNodeSlotSelectedForMask(node: DiagramNode, slot: string): bool
     if (slot === 'all') return node.maskedFields.includes('all')
     return node.maskedFields.includes('all') || node.maskedFields.includes(slot)
   }
-  if (slot === 'all') return Boolean(node.masked)
-  return false
+  return Boolean(node.masked)
+}
+
+function isImeComposing(e: React.KeyboardEvent): boolean {
+  return e.nativeEvent.isComposing || e.keyCode === 229
 }
 
 function resolveField(
@@ -265,8 +317,11 @@ export function InlineFieldPopover({
   onSwitchToField,
   onMaskToggled,
 }: InlineFieldPopoverProps) {
+  const popoverRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  const [clampedPos, setClampedPos] = useState<{ left: number; top: number } | null>(null)
   const field = resolveField(anchor.fieldKey, diagram, onUpdateDiagram)
+  const nodeHasOffset = hasDiagramNodeOffset(field?.node)
 
   useEffect(() => {
     const el = inputRef.current
@@ -276,13 +331,61 @@ export function InlineFieldPopover({
     }
   }, [anchor.fieldKey])
 
+  // 按实际渲染尺寸与容器边界精确防溢出夹紧（兼容小屏笔记本、边缘卡片与高卡片）
+  useLayoutEffect(() => {
+    const updatePosition = () => {
+      const el = popoverRef.current
+      const parent = el?.offsetParent as HTMLElement | null
+      if (!el || !parent) return
+      const parentW = parent.clientWidth
+      const parentH = parent.clientHeight
+      const popW = el.offsetWidth
+      const popH = el.offsetHeight
+      if (!parentW || !parentH || !popW || !popH) return
+
+      const pad = 8
+      const gap = 10
+      const anchorCenterX = ((anchor.xPct + anchor.wPct / 2) / 100) * parentW
+      const anchorTop = (anchor.yPct / 100) * parentH
+      const anchorBottom = ((anchor.yPct + anchor.hPct) / 100) * parentH
+
+      const maxLeft = Math.max(pad, parentW - popW - pad)
+      const left = Math.max(pad, Math.min(maxLeft, anchorCenterX - popW / 2))
+
+      const maxTop = Math.max(pad, parentH - popH - pad)
+      const spaceBelow = parentH - anchorBottom - pad
+      const spaceAbove = anchorTop - pad
+
+      let top: number
+      if (spaceBelow >= popH + gap) {
+        top = anchorBottom + gap
+      } else if (spaceAbove >= popH + gap) {
+        top = anchorTop - popH - gap
+      } else if (spaceAbove > spaceBelow) {
+        top = Math.max(pad, Math.min(maxTop, anchorTop - popH - gap))
+      } else {
+        top = Math.max(pad, Math.min(maxTop, anchorBottom + gap))
+      }
+
+      setClampedPos((prev) =>
+        prev && Math.abs(prev.left - left) < 0.5 && Math.abs(prev.top - top) < 0.5
+          ? prev
+          : { left, top },
+      )
+    }
+
+    updatePosition()
+    window.addEventListener('resize', updatePosition)
+    return () => window.removeEventListener('resize', updatePosition)
+  }, [anchor.fieldKey, anchor.xPct, anchor.yPct, anchor.wPct, anchor.hPct, nodeHasOffset])
+
   if (!field) return null
 
-  const placeAbove = anchor.yPct + anchor.hPct > 60
-  const centerX = Math.max(19, Math.min(81, anchor.xPct + anchor.wPct / 2))
+  const placeAbove = anchor.yPct + anchor.hPct > 50
+  const centerX = Math.max(22, Math.min(78, anchor.xPct + anchor.wPct / 2))
   const topPct = placeAbove
-    ? Math.max(2, anchor.yPct - 2)
-    : Math.min(96, anchor.yPct + anchor.hPct + 2)
+    ? Math.max(4, anchor.yPct - 2)
+    : Math.min(92, anchor.yPct + anchor.hPct + 2)
 
   const patchNode = (patch: Partial<DiagramNode>) => {
     if (!field.node) return
@@ -301,43 +404,66 @@ export function InlineFieldPopover({
 
   const handleDeleteCurrentPoint = () => {
     if (!field.node || field.pointIndex === undefined || field.node.points.length <= 1) return
-    patchNode({
-      points: field.node.points.filter((_, i) => i !== field.pointIndex),
-    })
+    patchNode(removePointAndReindexMasks(field.node, field.pointIndex))
     onClose()
+  }
+
+  const handleResetNodePosition = () => {
+    if (!field.node) return
+    patchNode({
+      offsetX: undefined,
+      offsetY: undefined,
+      anchorOffsetX: undefined,
+      anchorOffsetY: undefined,
+    })
   }
 
   const activeColor: NodeColorId = field.node?.color ?? 'auto'
   const slotMasked =
     field.node && field.maskSlot ? isNodeSlotSelectedForMask(field.node, field.maskSlot) : false
 
-  return (
-    <div
-      style={{
+  const positionStyle: React.CSSProperties = clampedPos
+    ? {
+        left: `${clampedPos.left}px`,
+        top: `${clampedPos.top}px`,
+      }
+    : {
         left: `${centerX}%`,
         top: `${topPct}%`,
         transform: placeAbove ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
-      }}
+      }
+
+  return (
+    <div
+      ref={popoverRef}
+      style={positionStyle}
       onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !isImeComposing(e)) {
+          e.preventDefault()
+          e.stopPropagation()
+          onClose()
+        }
+      }}
       className="absolute z-40 w-[356px] max-w-[94%] rounded-xl border-2 border-[#D97706] bg-white p-3 shadow-2xl"
     >
       {/* 标题条 */}
       <div className="mb-2 flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#92400E]">
-          <span className="h-2 w-2 rounded-full bg-[#D97706]" />
-          直接编辑 · {field.label}
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-bold text-[#92400E]">
+          <span className="h-2 w-2 shrink-0 rounded-full bg-[#D97706]" />
+          <span className="truncate">直接编辑 · {field.label}</span>
         </span>
         <button
           type="button"
           title="关闭 (Esc)"
           onClick={onClose}
-          className="rounded p-0.5 text-[#78716C] hover:bg-[#FAF8F4] hover:text-[#1C1917]"
+          className="shrink-0 rounded p-0.5 text-[#78716C] hover:bg-[#FAF8F4] hover:text-[#1C1917]"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* 自动聚焦直打输入框 */}
+      {/* 自动聚焦直打输入框（兼容中文输入法组字，避免回车选词误关） */}
       {field.multiline ? (
         <textarea
           ref={inputRef as React.RefObject<HTMLTextAreaElement>}
@@ -346,8 +472,16 @@ export function InlineFieldPopover({
           placeholder={field.placeholder}
           onChange={(e) => field.onChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') onClose()
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) onClose()
+            if (isImeComposing(e)) return
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              onClose()
+            } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault()
+              e.stopPropagation()
+              onClose()
+            }
           }}
           className="w-full resize-none rounded-lg border border-[#DFD9CE] bg-[#FAF8F4] px-2.5 py-2 text-xs leading-relaxed text-[#1C1917] focus:border-[#D97706] focus:bg-white focus:outline-none"
         />
@@ -359,7 +493,12 @@ export function InlineFieldPopover({
           placeholder={field.placeholder}
           onChange={(e) => field.onChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape' || e.key === 'Enter') onClose()
+            if (isImeComposing(e)) return
+            if (e.key === 'Escape' || e.key === 'Enter') {
+              e.preventDefault()
+              e.stopPropagation()
+              onClose()
+            }
           }}
           className="w-full rounded-lg border border-[#DFD9CE] bg-[#FAF8F4] px-2.5 py-2 text-xs font-medium text-[#1C1917] focus:border-[#D97706] focus:bg-white focus:outline-none"
         />
@@ -371,12 +510,13 @@ export function InlineFieldPopover({
           {/* 单卡 8 色选色条 */}
           <div className="flex items-center justify-between gap-1.5">
             <span className="shrink-0 text-[10px] font-medium text-[#78716C]">单卡配色</span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center justify-end gap-1">
               <button
                 type="button"
                 title="跟随整体主题"
+                aria-pressed={activeColor === 'auto'}
                 onClick={() => patchNode({ color: 'auto' })}
-                className={`rounded px-1.5 py-0.5 text-[10px] transition ${
+                className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] transition ${
                   activeColor === 'auto'
                     ? 'bg-[#1C1917] font-semibold text-white'
                     : 'border border-[#E3DDD3] bg-[#FAF8F4] text-[#57534E] hover:border-[#1C1917]'
@@ -391,9 +531,11 @@ export function InlineFieldPopover({
                     key={c.id}
                     type="button"
                     title={c.label}
+                    aria-label={`选择${c.label}`}
+                    aria-pressed={selected}
                     onClick={() => patchNode({ color: c.id })}
-                    className={`h-4 w-4 rounded-full border border-black/15 transition ${
-                      selected ? 'scale-115 ring-2 ring-[#1C1917] ring-offset-1' : 'hover:scale-110'
+                    className={`h-4 w-4 shrink-0 rounded-full border border-black/15 transition ${
+                      selected ? 'scale-110 ring-2 ring-[#1C1917] ring-offset-1' : 'hover:scale-110'
                     }`}
                     style={{ backgroundColor: c.swatch }}
                   />
@@ -412,7 +554,7 @@ export function InlineFieldPopover({
                   patchNode(patch)
                   onMaskToggled?.(!slotMasked, field.label)
                 }}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition ${
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-semibold transition ${
                   slotMasked
                     ? 'border-[#C44D34] bg-[#FBECE8] text-[#A63A24]'
                     : 'border-[#E3DDD3] bg-[#FAF8F4] text-[#44403C] hover:border-[#C44D34] hover:text-[#C44D34]'
@@ -431,12 +573,12 @@ export function InlineFieldPopover({
               <span />
             )}
 
-            <div className="flex items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 title="给当前卡片增加一条要点/推理步骤"
                 onClick={handleAddStep}
-                className="inline-flex items-center gap-0.5 rounded-md border border-[#E3DDD3] bg-[#FAF8F4] px-2 py-1 text-[11px] font-medium text-[#44403C] hover:border-[#C44D34] hover:text-[#C44D34]"
+                className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md border border-[#E3DDD3] bg-[#FAF8F4] px-2 py-1 text-[11px] font-medium text-[#44403C] hover:border-[#C44D34] hover:text-[#C44D34]"
               >
                 <Plus className="h-3 w-3" /> 加一步
               </button>
@@ -445,7 +587,7 @@ export function InlineFieldPopover({
                   type="button"
                   title="删除当前这条要点"
                   onClick={handleDeleteCurrentPoint}
-                  className="rounded-md border border-[#E3DDD3] p-1 text-[#A8A29E] hover:border-red-300 hover:bg-red-50 hover:text-red-700"
+                  className="shrink-0 rounded-md border border-[#E3DDD3] p-1 text-[#A8A29E] hover:border-red-300 hover:bg-red-50 hover:text-red-700"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -456,15 +598,31 @@ export function InlineFieldPopover({
       )}
 
       {/* 底部确认栏 */}
-      <div className="mt-2.5 flex items-center justify-between text-[10px] text-[#78716C]">
-        <span>{field.multiline ? 'Ctrl+Enter 完成 · Esc 关闭' : 'Enter 完成 · 支持 $公式$'}</span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="inline-flex items-center gap-1 rounded-md bg-[#1C1917] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#332E2A]"
-        >
-          <Check className="h-3 w-3" /> 完成
-        </button>
+      <div className="mt-2.5 flex items-center justify-between gap-2 text-[10px] text-[#78716C]">
+        <span className="truncate">
+          {field.multiline ? 'Ctrl+Enter 完成 · Esc 关闭' : 'Enter 完成 · Esc 关闭'}
+        </span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {nodeHasOffset && (
+            <button
+              type="button"
+              title="复位此卡位置及连接触点到默认网格"
+              aria-label="复位此卡位置"
+              onClick={handleResetNodePosition}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[#E7C6BD] bg-[#FBECE8] px-2 py-1 text-[11px] font-semibold text-[#A63A24] transition hover:border-[#C44D34] hover:bg-[#f5d5cd]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              复位位置
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[#1C1917] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#332E2A]"
+          >
+            <Check className="h-3 w-3" /> 完成
+          </button>
+        </div>
       </div>
     </div>
   )

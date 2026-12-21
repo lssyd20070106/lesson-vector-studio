@@ -126,32 +126,94 @@ export const DEFAULT_STARTER_LESSON: LessonPrepPackage = {
 
 export const PRESET_LESSONS: LessonPrepPackage[] = [DEFAULT_STARTER_LESSON]
 
-const templateCache = new Map<string, LessonPrepPackage>()
+export interface OfflineTemplatesBundle {
+  index?: ExternalTemplateEntry[]
+  templates?: Record<string, LessonPrepPackage>
+}
 
-/** 读取 public/templates/index.json 外置模板目录（单文件 file:// 模式优雅降级为空数组） */
-export async function fetchExternalTemplateIndex(): Promise<ExternalTemplateEntry[]> {
-  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
-    return []
-  }
-  try {
-    const res = await fetch('./templates/index.json', { cache: 'no-cache' })
-    if (!res.ok) return []
-    const data = (await res.json()) as { templates?: ExternalTemplateEntry[] }
-    return Array.isArray(data.templates) ? data.templates : []
-  } catch {
-    return []
+declare global {
+  interface Window {
+    __CHALKGRID_OFFLINE_TEMPLATES__?: OfflineTemplatesBundle
   }
 }
 
-/** 按需懒加载单个学科模板 JSON，不占首屏加载体积 */
+const templateCache = new Map<string, LessonPrepPackage>()
+
+function getOfflineTemplatesBundle(): OfflineTemplatesBundle | undefined {
+  if (typeof window === 'undefined') return undefined
+  return window.__CHALKGRID_OFFLINE_TEMPLATES__
+}
+
+function sanitizeTemplateEntries(list: unknown): ExternalTemplateEntry[] {
+  if (!Array.isArray(list)) return []
+  return list.filter(
+    (item): item is ExternalTemplateEntry =>
+      Boolean(
+        item &&
+          typeof item === 'object' &&
+          typeof (item as ExternalTemplateEntry).id === 'string' &&
+          typeof (item as ExternalTemplateEntry).title === 'string' &&
+          typeof (item as ExternalTemplateEntry).file === 'string',
+      ),
+  )
+}
+
+/** 读取 public/templates/index.json 外置模板目录（便携单文件 file:// 模式优先读内嵌模板包，防 SPA 回落页误解析） */
+export async function fetchExternalTemplateIndex(): Promise<ExternalTemplateEntry[]> {
+  const offlineBundle = getOfflineTemplatesBundle()
+  const offlineEntries = sanitizeTemplateEntries(offlineBundle?.index)
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    return offlineEntries
+  }
+  try {
+    const res = await fetch('./templates/index.json', { cache: 'no-cache' })
+    if (!res.ok) return offlineEntries
+    const contentType = res.headers.get('content-type') || ''
+    if (contentType && !contentType.includes('json') && !contentType.includes('text/plain')) {
+      return offlineEntries
+    }
+    const data = (await res.json()) as { templates?: ExternalTemplateEntry[] }
+    const entries = sanitizeTemplateEntries(data.templates)
+    return entries.length > 0 ? entries : offlineEntries
+  } catch {
+    return offlineEntries
+  }
+}
+
+/** 按需懒加载单个学科模板 JSON，便携单文件模式优先读内嵌模板，离线/跨域/损坏时给出明确中文提示 */
 export async function loadExternalTemplate(entry: ExternalTemplateEntry): Promise<LessonPrepPackage> {
   const cached = templateCache.get(entry.id)
   if (cached) return cached
-  const res = await fetch(`./templates/${entry.file}`)
+
+  const embedded = getOfflineTemplatesBundle()?.templates?.[entry.id]
+  if (embedded?.diagram?.nodes?.length) {
+    templateCache.set(entry.id, embedded)
+    return embedded
+  }
+
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    throw new Error(
+      `本地离线单文件（file://）模式未内嵌模板《${entry.title}》，请点击顶栏「导入 .json」载入「学科模板库」中的对应文件。`,
+    )
+  }
+  let res: Response
+  try {
+    res = await fetch(`./templates/${entry.file}`)
+  } catch {
+    throw new Error(`加载模板《${entry.title}》失败，请检查网络连接后重试。`)
+  }
   if (!res.ok) {
     throw new Error(`加载模板《${entry.title}》失败（HTTP ${res.status}）`)
   }
-  const pkg = (await res.json()) as LessonPrepPackage
+  let pkg: LessonPrepPackage
+  try {
+    pkg = (await res.json()) as LessonPrepPackage
+  } catch {
+    throw new Error(`模板《${entry.title}》格式异常，请确认模板 JSON 文件完整。`)
+  }
+  if (!pkg?.diagram?.nodes?.length) {
+    throw new Error(`模板《${entry.title}》缺少有效节点数据，无法载入。`)
+  }
   templateCache.set(entry.id, pkg)
   return pkg
 }

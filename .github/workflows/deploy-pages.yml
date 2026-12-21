@@ -1,0 +1,65 @@
+name: Deploy ChalkGrid to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Build portable offline HTML and ZIP pack
+        run: npm run build:html
+
+      - name: Stage portable downloads into dist/download
+        run: |
+          mkdir -p dist/download
+          cp dist-portable/ChalkGrid-Portable-Offline.html dist/download/ChalkGrid-Portable-Offline.html
+          cp dist-portable/ChalkGrid-Offline-Pack.zip dist/download/ChalkGrid-Offline-Pack.zip
+          touch dist/.nojekyll
+          ls -lh dist/download
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

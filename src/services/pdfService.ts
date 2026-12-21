@@ -43,32 +43,48 @@ export async function extractPdfText(
 ): Promise<PdfExtractResult> {
   const data = await file.arrayBuffer()
   const loadingTask = pdfjsLib.getDocument({ data })
-  const pdf = await loadingTask.promise
-  const totalPages = pdf.numPages
-  const pages = parsePageRange(pageRangeInput, totalPages)
+  try {
+    const pdf = await loadingTask.promise
+    try {
+      const totalPages = pdf.numPages
+      const pages = parsePageRange(pageRangeInput, totalPages)
 
-  const blocks: string[] = []
-  let totalCharCount = 0
+      const blocks: string[] = []
+      let totalCharCount = 0
 
-  for (const pageNum of pages) {
-    const page = await pdf.getPage(pageNum)
-    const content = await page.getTextContent()
-    const strings: string[] = []
-    for (const item of content.items) {
-      if ('str' in item && typeof item.str === 'string') {
-        const cleaned = item.str.trim()
-        if (cleaned) strings.push(cleaned)
+      for (const pageNum of pages) {
+        const page = await pdf.getPage(pageNum)
+        const content = await page.getTextContent()
+        const strings: string[] = []
+        for (const item of content.items) {
+          if ('str' in item && typeof item.str === 'string') {
+            const cleaned = item.str.trim()
+            if (cleaned) strings.push(cleaned)
+          }
+        }
+        const pageText = strings.join(' ')
+        totalCharCount += pageText.length
+        blocks.push(`【第 ${pageNum} 页】\n${pageText}`)
+      }
+
+      return {
+        totalPages,
+        extractedPages: pages,
+        text: blocks.join('\n\n'),
+        isLikelyScanned: totalCharCount < pages.length * 30,
+      }
+    } finally {
+      try {
+        await pdf.cleanup()
+      } catch {
+        // ignore cleanup error
       }
     }
-    const pageText = strings.join(' ')
-    totalCharCount += pageText.length
-    blocks.push(`【第 ${pageNum} 页】\n${pageText}`)
-  }
-
-  return {
-    totalPages,
-    extractedPages: pages,
-    text: blocks.join('\n\n'),
-    isLikelyScanned: totalCharCount < pages.length * 30,
+  } finally {
+    try {
+      await loadingTask.destroy()
+    } catch {
+      // ignore destroy error
+    }
   }
 }

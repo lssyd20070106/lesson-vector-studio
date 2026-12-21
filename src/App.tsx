@@ -42,7 +42,7 @@ import { AISettingsModal } from './components/AISettingsModal'
 import { InlineFieldPopover, type InlineEditAnchor } from './components/InlineFieldPopover'
 import { NodeInspector } from './components/NodeInspector'
 import { PrepWorkbench } from './components/PrepWorkbench'
-import { VectorCanvas } from './components/VectorCanvas'
+import { VectorCanvas, type LiveDragDelta } from './components/VectorCanvas'
 import {
   DEFAULT_STARTER_LESSON,
   fetchExternalTemplateIndex,
@@ -65,7 +65,34 @@ import type {
 } from './types/lesson'
 
 const LESSON_STORAGE_KEY = 'chalkgrid_active_lesson_v1'
+const VIEW_PREFS_STORAGE_KEY = 'chalkgrid_view_prefs_v1'
 const ONBOARDING_DISMISSED_KEY = 'chalkgrid_tip_dismissed_v2'
+
+interface NodeOffsetSnapshot {
+  offsetX?: number
+  offsetY?: number
+  anchorOffsetX?: number
+  anchorOffsetY?: number
+}
+
+function snapToMicroGrid(v: number, step = 0.05): number | undefined {
+  const snapped = Number((Math.round(v / step) * step).toFixed(2))
+  return Math.abs(snapped) < 0.001 ? undefined : snapped
+}
+
+function sanitizeExportTitle(raw?: string, fallback?: string): string {
+  const clean = (raw?.trim() || fallback?.trim() || '未命名教学板书')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .replace(/[. ]+$/g, '')
+    .slice(0, 36)
+    .trim()
+  return clean || '未命名教学板书'
+}
+
+function getLayoutCacheKey(l: DiagramLayoutType, dir: 'top_down' | 'left_right'): string {
+  return l === 'hierarchy_tree' ? `${l}:${dir}` : l
+}
 
 interface LayoutStyleMeta {
   id: DiagramLayoutType
@@ -163,6 +190,38 @@ const LAYOUT_CATEGORIES: Array<LayoutStyleMeta['category']> = [
   '课堂与对比型',
 ]
 
+const VALID_LAYOUT_IDS = new Set<DiagramLayoutType>(LAYOUT_META.map((m) => m.id))
+const VALID_THEME_IDS = new Set<ThemeId>(THEME_LIST.map((t) => t.id))
+
+function loadSavedViewPrefs(): {
+  layout?: DiagramLayoutType
+  themeId?: ThemeId
+  treeDirection?: 'top_down' | 'left_right'
+} {
+  try {
+    const raw = localStorage.getItem(VIEW_PREFS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    const out: {
+      layout?: DiagramLayoutType
+      themeId?: ThemeId
+      treeDirection?: 'top_down' | 'left_right'
+    } = {}
+    if (typeof parsed.layout === 'string' && VALID_LAYOUT_IDS.has(parsed.layout as DiagramLayoutType)) {
+      out.layout = parsed.layout as DiagramLayoutType
+    }
+    if (typeof parsed.themeId === 'string' && VALID_THEME_IDS.has(parsed.themeId as ThemeId)) {
+      out.themeId = parsed.themeId as ThemeId
+    }
+    if (parsed.treeDirection === 'top_down' || parsed.treeDirection === 'left_right') {
+      out.treeDirection = parsed.treeDirection
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -184,6 +243,13 @@ export function App() {
     }
     return DEFAULT_STARTER_LESSON
   })
+  const lessonRef = useRef(lesson)
+  useEffect(() => {
+    lessonRef.current = lesson
+  }, [lesson])
+
+  const savedViewPrefs = useMemo(() => loadSavedViewPrefs(), [])
+  const isFileProtocol = typeof window !== 'undefined' && window.location.protocol === 'file:'
 
   // 外置模板文件夹目录（从 public/templates/index.json 懒加载）
   const [externalTemplates, setExternalTemplates] = useState<ExternalTemplateEntry[]>([])
@@ -195,19 +261,30 @@ export function App() {
   const [future, setFuture] = useState<LessonPrepPackage[]>([])
   const lastHistoryPushRef = useRef<number>(0)
 
-  const [activeView, setActiveView] = useState<'canvas' | 'prep'>('canvas')
-  const [layout, setLayout] = useState<DiagramLayoutType>(lesson.recommendedLayout)
-  const [themeId, setThemeId] = useState<ThemeId>('swiss_editorial')
-  const [fontScale, setFontScale] = useState<number>(1.0)
-  const [treeDirection, setTreeDirection] = useState<'top_down' | 'left_right'>('top_down')
+  // 按图型（含树图方向）隔离缓存各节点的手动位置与触点偏移，切换图型不错位、切回可无损恢复
+  const layoutOffsetsCacheRef = useRef<Map<string, Record<string, NodeOffsetSnapshot>>>(new Map())
 
-  // 画布整体视图缩放（滚轮直接缩放 45% ~ 200%）+ 拖拽平移
+  const [activeView, setActiveView] = useState<'canvas' | 'prep'>('canvas')
+  const [layout, setLayout] = useState<DiagramLayoutType>(
+    () => savedViewPrefs.layout ?? lesson.recommendedLayout,
+  )
+  const [themeId, setThemeId] = useState<ThemeId>(() => savedViewPrefs.themeId ?? 'swiss_editorial')
+  const [fontScale, setFontScale] = useState<number>(1.0)
+  const [treeDirection, setTreeDirection] = useState<'top_down' | 'left_right'>(
+    () => savedViewPrefs.treeDirection ?? 'top_down',
+  )
+
+  // 画布整体视图缩放（滚轮直接缩放 45% ~ 200%）+ 拖拽平移（支持中键或按住 Space 拖动）
   const [canvasZoom, setCanvasZoom] = useState<number>(1.0)
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
   const [isDraggingPan, setIsDraggingPan] = useState(false)
+  const [spacePressed, setSpacePressed] = useState(false)
   const dragStartRef = useRef<{ mx: number; my: number; px: number; py: number } | null>(null)
   const panRafRef = useRef<number | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
+
+  // 实时 60fps 拖拽预览偏移（拖动卡片或连接触点时连线即时联动跟随，松手一次性入撤销栈）
+  const [liveDrag, setLiveDrag] = useState<LiveDragDelta | null>(null)
 
   // 界面简洁开关与菜单
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true)
@@ -269,76 +346,69 @@ export function App() {
     return () => clearTimeout(timer)
   }, [lesson])
 
-  /** 带 550ms 连续输入合并的历史栈更新器 */
+  // 同步持久化图型、主题与树图方向，刷新页面不丢失教师所选风格
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        VIEW_PREFS_STORAGE_KEY,
+        JSON.stringify({ layout, themeId, treeDirection }),
+      )
+    } catch {
+      // ignore
+    }
+  }, [layout, themeId, treeDirection])
+
+  // 组件卸载时清理可能残留的平移 rAF
+  useEffect(() => {
+    return () => {
+      if (panRafRef.current !== null) cancelAnimationFrame(panRafRef.current)
+    }
+  }, [])
+
+  /** 带 550ms 连续输入合并的历史栈更新器（无嵌套 setState，100% 兼容 React StrictMode） */
   const commitLesson = useCallback(
     (updater: (prev: LessonPrepPackage) => LessonPrepPackage, coalesce = false) => {
+      const prev = lessonRef.current
+      const next = updater(prev)
+      if (next === prev) return
       const now = Date.now()
       const shouldMerge = coalesce && now - lastHistoryPushRef.current < 550
       if (!shouldMerge) {
         lastHistoryPushRef.current = now
+        setPast((p) => [...p.slice(-29), prev])
+        setFuture([])
       }
-      setLesson((prev) => {
-        const next = updater(prev)
-        if (next === prev) return prev
-        if (!shouldMerge) {
-          setPast((p) => [...p.slice(-29), prev])
-          setFuture([])
-        }
-        return next
-      })
+      lessonRef.current = next
+      setLesson(next)
     },
     [],
   )
 
   const handleUndo = useCallback(() => {
-    setPast((p) => {
-      if (p.length === 0) return p
-      const previous = p[p.length - 1]
-      setFuture((f) => [lesson, ...f.slice(0, 29)])
-      setLesson(previous)
-      setInlineAnchor(null)
-      notify('已撤销上一步修改')
-      return p.slice(0, -1)
-    })
-  }, [lesson, notify])
+    if (past.length === 0) return
+    const previous = past[past.length - 1]
+    const current = lessonRef.current
+    setPast((p) => p.slice(0, -1))
+    setFuture((f) => [current, ...f.slice(0, 29)])
+    lessonRef.current = previous
+    setLesson(previous)
+    setInlineAnchor(null)
+    setLiveDrag(null)
+    notify('已撤销上一步修改')
+  }, [past, notify])
 
   const handleRedo = useCallback(() => {
-    setFuture((f) => {
-      if (f.length === 0) return f
-      const next = f[0]
-      setPast((p) => [...p.slice(-29), lesson])
-      setLesson(next)
-      setInlineAnchor(null)
-      notify('已恢复重做')
-      return f.slice(1)
-    })
-  }, [lesson, notify])
-
-  // 全局快捷键：Ctrl+Z / Ctrl+Y 与 Esc
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setExportMenuOpen(false)
-        setStylePickerOpen(false)
-        setThemePickerOpen(false)
-        setTemplateMenuOpen(false)
-        setInlineAnchor(null)
-        return
-      }
-      const tag = (e.target as HTMLElement | null)?.tagName
-      const isEditingInput = tag === 'INPUT' || tag === 'TEXTAREA'
-      if (!isEditingInput && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault()
-        if (e.shiftKey) handleRedo()
-        else handleUndo()
-      } else if (!isEditingInput && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault()
-        handleRedo()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleUndo, handleRedo])
+    if (future.length === 0) return
+    const next = future[0]
+    const current = lessonRef.current
+    setFuture((f) => f.slice(1))
+    setPast((p) => [...p.slice(-29), current])
+    lessonRef.current = next
+    setLesson(next)
+    setInlineAnchor(null)
+    setLiveDrag(null)
+    notify('已恢复重做')
+  }, [future, notify])
 
   // 画布区域鼠标滚轮直接平滑缩放
   useEffect(() => {
@@ -361,10 +431,10 @@ export function App() {
     return () => el.removeEventListener('wheel', onWheel)
   }, [activeView])
 
-  const resetCanvasView = () => {
+  const resetCanvasView = useCallback(() => {
     setCanvasZoom(1.0)
     setPan({ x: 0, y: 0 })
-  }
+  }, [])
 
   const adjustZoom = (delta: number) => {
     setCanvasZoom((prev) => {
@@ -374,10 +444,33 @@ export function App() {
     })
   }
 
+  // 合并实时拖拽预览偏移，驱动卡片与连接触点/连接线 60fps 同步跟随
+  const effectiveDiagram = useMemo(() => {
+    if (!liveDrag) return lesson.diagram
+    return {
+      ...lesson.diagram,
+      nodes: lesson.diagram.nodes.map((n) => {
+        if (n.id !== liveDrag.nodeId) return n
+        if (liveDrag.kind === 'handle') {
+          return {
+            ...n,
+            anchorOffsetX: Number(((n.anchorOffsetX ?? 0) + liveDrag.dxIn).toFixed(3)),
+            anchorOffsetY: Number(((n.anchorOffsetY ?? 0) + liveDrag.dyIn).toFixed(3)),
+          }
+        }
+        return {
+          ...n,
+          offsetX: Number(((n.offsetX ?? 0) + liveDrag.dxIn).toFixed(3)),
+          offsetY: Number(((n.offsetY ?? 0) + liveDrag.dyIn).toFixed(3)),
+        }
+      }),
+    }
+  }, [lesson.diagram, liveDrag])
+
   // 实时编译 16:9 矢量场景
   const scene = useMemo(
     () =>
-      buildVectorScene(lesson.diagram, lesson.meta, {
+      buildVectorScene(effectiveDiagram, lesson.meta, {
         layout,
         themeId,
         maskMode,
@@ -385,7 +478,7 @@ export function App() {
         fontScale,
         treeDirection,
       }),
-    [lesson.diagram, lesson.meta, layout, themeId, maskMode, revealedIds, fontScale, treeDirection],
+    [effectiveDiagram, lesson.meta, layout, themeId, maskMode, revealedIds, fontScale, treeDirection],
   )
 
   const activeMaskKeys = useMemo(
@@ -396,7 +489,11 @@ export function App() {
   const hasCustomNodeOffsets = useMemo(
     () =>
       lesson.diagram.nodes.some(
-        (n) => (n.offsetX && Math.abs(n.offsetX) > 0.01) || (n.offsetY && Math.abs(n.offsetY) > 0.01),
+        (n) =>
+          (n.offsetX && Math.abs(n.offsetX) > 0.01) ||
+          (n.offsetY && Math.abs(n.offsetY) > 0.01) ||
+          (n.anchorOffsetX && Math.abs(n.anchorOffsetX) > 0.01) ||
+          (n.anchorOffsetY && Math.abs(n.anchorOffsetY) > 0.01),
       ),
     [lesson.diagram.nodes],
   )
@@ -406,15 +503,83 @@ export function App() {
 
   const applyLessonPackage = useCallback(
     (next: LessonPrepPackage, message?: string) => {
+      layoutOffsetsCacheRef.current.clear()
       commitLesson(() => next)
       setLayout(next.recommendedLayout)
       setSelectedNodeId(next.diagram.nodes[0]?.id ?? null)
       setInlineAnchor(null)
+      setLiveDrag(null)
       setRevealedIds(new Set())
       resetCanvasView()
       if (message) notify(message)
     },
-    [commitLesson, notify],
+    [commitLesson, notify, resetCanvasView],
+  )
+
+  /** 切换图型或层级树方向：按图型隔离缓存/恢复手动偏移，避免跨图型残余偏移导致错位 */
+  const switchLayoutView = useCallback(
+    (nextLayout: DiagramLayoutType, nextDir: 'top_down' | 'left_right' = treeDirection, message?: string) => {
+      const curKey = getLayoutCacheKey(layout, treeDirection)
+      const nextKey = getLayoutCacheKey(nextLayout, nextDir)
+      if (curKey !== nextKey) {
+        const curNodes = lessonRef.current.diagram.nodes
+        const snapshot: Record<string, NodeOffsetSnapshot> = {}
+        let hasAnyCur = false
+        for (const n of curNodes) {
+          if (
+            n.offsetX !== undefined ||
+            n.offsetY !== undefined ||
+            n.anchorOffsetX !== undefined ||
+            n.anchorOffsetY !== undefined
+          ) {
+            snapshot[n.id] = {
+              offsetX: n.offsetX,
+              offsetY: n.offsetY,
+              anchorOffsetX: n.anchorOffsetX,
+              anchorOffsetY: n.anchorOffsetY,
+            }
+            hasAnyCur = true
+          }
+        }
+        if (hasAnyCur) layoutOffsetsCacheRef.current.set(curKey, snapshot)
+        else layoutOffsetsCacheRef.current.delete(curKey)
+
+        const targetCached = layoutOffsetsCacheRef.current.get(nextKey)
+        const needsOffsetUpdate = curNodes.some((n) => {
+          const restored = targetCached?.[n.id]
+          return (
+            n.offsetX !== restored?.offsetX ||
+            n.offsetY !== restored?.offsetY ||
+            n.anchorOffsetX !== restored?.anchorOffsetX ||
+            n.anchorOffsetY !== restored?.anchorOffsetY
+          )
+        })
+        if (needsOffsetUpdate) {
+          commitLesson((prev) => ({
+            ...prev,
+            diagram: {
+              ...prev.diagram,
+              nodes: prev.diagram.nodes.map((n) => {
+                const restored = targetCached?.[n.id]
+                return {
+                  ...n,
+                  offsetX: restored?.offsetX,
+                  offsetY: restored?.offsetY,
+                  anchorOffsetX: restored?.anchorOffsetX,
+                  anchorOffsetY: restored?.anchorOffsetY,
+                }
+              }),
+            },
+          }))
+        }
+      }
+      setLayout(nextLayout)
+      setTreeDirection(nextDir)
+      setInlineAnchor(null)
+      setLiveDrag(null)
+      if (message) notify(message)
+    },
+    [layout, treeDirection, commitLesson, notify],
   )
 
   const handleLoadExternalTemplate = async (entry: ExternalTemplateEntry) => {
@@ -437,39 +602,261 @@ export function App() {
     [commitLesson],
   )
 
-  /** 拖拽画布卡片自由移动位置（同步写入 node.offsetX / offsetY，导出 PPTX 保持位置） */
+  /** 拖拽画布卡片自由移动位置（松手按 0.05" 微网格对齐 + 夹紧有效位移，杜绝越界空转与多次入栈） */
   const handleMoveNode = useCallback(
+    (nodeId: string, dxIn: number, dyIn: number, coalesce = false) => {
+      setInlineAnchor(null)
+      commitLesson((prev) => {
+        const target = prev.diagram.nodes.find((n) => n.id === nodeId)
+        if (!target) return prev
+        const rawOffsetX = (target.offsetX ?? 0) + dxIn
+        const rawOffsetY = (target.offsetY ?? 0) + dyIn
+        const sceneOpts = {
+          layout,
+          themeId,
+          maskMode,
+          revealedIds,
+          fontScale,
+          treeDirection,
+        }
+        const zeroDiagram: LessonDiagram = {
+          ...prev.diagram,
+          nodes: prev.diagram.nodes.map((n) =>
+            n.id === nodeId ? { ...n, offsetX: undefined, offsetY: undefined } : n,
+          ),
+        }
+        const candDiagram: LessonDiagram = {
+          ...prev.diagram,
+          nodes: prev.diagram.nodes.map((n) =>
+            n.id === nodeId ? { ...n, offsetX: rawOffsetX, offsetY: rawOffsetY } : n,
+          ),
+        }
+        const baseHb = buildVectorScene(zeroDiagram, prev.meta, sceneOpts).hitboxes.find(
+          (h) => h.nodeId === nodeId,
+        )
+        const candHb = buildVectorScene(candDiagram, prev.meta, sceneOpts).hitboxes.find(
+          (h) => h.nodeId === nodeId,
+        )
+        const effX = baseHb && candHb ? candHb.x - baseHb.x : rawOffsetX
+        const effY = baseHb && candHb ? candHb.y - baseHb.y : rawOffsetY
+        const nextOffsetX = snapToMicroGrid(effX)
+        const nextOffsetY = snapToMicroGrid(effY)
+        if (nextOffsetX === target.offsetX && nextOffsetY === target.offsetY) return prev
+        return {
+          ...prev,
+          diagram: {
+            ...prev.diagram,
+            nodes: prev.diagram.nodes.map((n) =>
+              n.id === nodeId ? { ...n, offsetX: nextOffsetX, offsetY: nextOffsetY } : n,
+            ),
+          },
+        }
+      }, coalesce)
+    },
+    [commitLesson, layout, themeId, maskMode, revealedIds, fontScale, treeDirection],
+  )
+
+  /** 拖拽连接线触点自由调节交点/折点（松手按 0.05" 微网格对齐 + 夹紧有效位移，杜绝越界空转） */
+  const handleMoveHandle = useCallback(
     (nodeId: string, dxIn: number, dyIn: number) => {
       setInlineAnchor(null)
+      commitLesson((prev) => {
+        const target = prev.diagram.nodes.find((n) => n.id === nodeId)
+        if (!target) return prev
+        const rawAnchorX = (target.anchorOffsetX ?? 0) + dxIn
+        const rawAnchorY = (target.anchorOffsetY ?? 0) + dyIn
+        const sceneOpts = {
+          layout,
+          themeId,
+          maskMode,
+          revealedIds,
+          fontScale,
+          treeDirection,
+        }
+        const zeroDiagram: LessonDiagram = {
+          ...prev.diagram,
+          nodes: prev.diagram.nodes.map((n) =>
+            n.id === nodeId ? { ...n, anchorOffsetX: undefined, anchorOffsetY: undefined } : n,
+          ),
+        }
+        const candDiagram: LessonDiagram = {
+          ...prev.diagram,
+          nodes: prev.diagram.nodes.map((n) =>
+            n.id === nodeId ? { ...n, anchorOffsetX: rawAnchorX, anchorOffsetY: rawAnchorY } : n,
+          ),
+        }
+        const baseHdl = buildVectorScene(zeroDiagram, prev.meta, sceneOpts).handles.find(
+          (h) => h.nodeId === nodeId,
+        )
+        const candHdl = buildVectorScene(candDiagram, prev.meta, sceneOpts).handles.find(
+          (h) => h.nodeId === nodeId,
+        )
+        const effX =
+          baseHdl && candHdl ? (baseHdl.axis === 'y' ? 0 : candHdl.x - baseHdl.x) : rawAnchorX
+        const effY =
+          baseHdl && candHdl ? (baseHdl.axis === 'x' ? 0 : candHdl.y - baseHdl.y) : rawAnchorY
+        const nextAnchorX = snapToMicroGrid(effX)
+        const nextAnchorY = snapToMicroGrid(effY)
+        if (nextAnchorX === target.anchorOffsetX && nextAnchorY === target.anchorOffsetY) {
+          return prev
+        }
+        return {
+          ...prev,
+          diagram: {
+            ...prev.diagram,
+            nodes: prev.diagram.nodes.map((n) =>
+              n.id === nodeId
+                ? { ...n, anchorOffsetX: nextAnchorX, anchorOffsetY: nextAnchorY }
+                : n,
+            ),
+          },
+        }
+      })
+    },
+    [commitLesson, layout, themeId, maskMode, revealedIds, fontScale, treeDirection],
+  )
+
+  /** 双击单个连接触点快速复位到默认整洁路径（已在默认位时不推入空撤销项） */
+  const handleResetHandle = useCallback(
+    (nodeId: string) => {
+      const target = lessonRef.current.diagram.nodes.find((n) => n.id === nodeId)
+      const hasAnchorOffset = Boolean(
+        (target?.anchorOffsetX && Math.abs(target.anchorOffsetX) > 0.005) ||
+          (target?.anchorOffsetY && Math.abs(target.anchorOffsetY) > 0.005),
+      )
+      if (!hasAnchorOffset) {
+        notify('该连接触点已在默认整洁路径')
+        return
+      }
       commitLesson((prev) => ({
         ...prev,
         diagram: {
           ...prev.diagram,
           nodes: prev.diagram.nodes.map((n) =>
-            n.id === nodeId
-              ? {
-                  ...n,
-                  offsetX: Number(((n.offsetX ?? 0) + dxIn).toFixed(2)),
-                  offsetY: Number(((n.offsetY ?? 0) + dyIn).toFixed(2)),
-                }
-              : n,
+            n.id === nodeId ? { ...n, anchorOffsetX: undefined, anchorOffsetY: undefined } : n,
           ),
         },
       }))
+      notify('已将该连接触点复位到默认整洁路径')
     },
-    [commitLesson],
+    [commitLesson, notify],
   )
 
   const handleResetNodeOffsets = useCallback(() => {
+    setLiveDrag(null)
+    layoutOffsetsCacheRef.current.delete(getLayoutCacheKey(layout, treeDirection))
     commitLesson((prev) => ({
       ...prev,
       diagram: {
         ...prev.diagram,
-        nodes: prev.diagram.nodes.map((n) => ({ ...n, offsetX: undefined, offsetY: undefined })),
+        nodes: prev.diagram.nodes.map((n) => ({
+          ...n,
+          offsetX: undefined,
+          offsetY: undefined,
+          anchorOffsetX: undefined,
+          anchorOffsetY: undefined,
+        })),
       },
     }))
-    notify('已一键对齐所有卡片回到默认网格位置')
-  }, [commitLesson, notify])
+    notify('已一键对齐所有卡片与连接触点回到默认网格位置')
+  }, [commitLesson, layout, treeDirection, notify])
+
+  // 全局快捷键：Ctrl+S 立即存本地、Ctrl+0 复位缩放、Ctrl+Z/Y 撤销重做、Esc、Space 平移、方向键 0.05" 微调
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExportMenuOpen(false)
+        setStylePickerOpen(false)
+        setThemePickerOpen(false)
+        setTemplateMenuOpen(false)
+        setInlineAnchor(null)
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        try {
+          localStorage.setItem(LESSON_STORAGE_KEY, JSON.stringify(lessonRef.current))
+        } catch {
+          // ignore
+        }
+        notify('已立即保存到本地缓存（右上角导出菜单可保存 .json 模板）')
+        return
+      }
+
+      const tag = (e.target as HTMLElement | null)?.tagName
+      const isEditingInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      if (isEditingInput) return
+
+      if ((e.ctrlKey || e.metaKey) && e.key === '0' && !isFullscreen && activeView === 'canvas') {
+        e.preventDefault()
+        resetCanvasView()
+        notify('已重置画布视图为 100%')
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) handleRedo()
+        else handleUndo()
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault()
+        handleRedo()
+        return
+      }
+      if (
+        e.code === 'Space' &&
+        !isFullscreen &&
+        activeView === 'canvas' &&
+        canvasZoom > 1.0 &&
+        !liveDrag
+      ) {
+        e.preventDefault()
+        setSpacePressed(true)
+        return
+      }
+      if (
+        !isFullscreen &&
+        activeView === 'canvas' &&
+        !inlineAnchor &&
+        selectedNodeId &&
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown')
+      ) {
+        e.preventDefault()
+        const step = e.shiftKey ? 0.2 : 0.05
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
+        handleMoveNode(selectedNodeId, dx, dy, true)
+      }
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false)
+    }
+    const onBlur = () => setSpacePressed(false)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [
+    handleUndo,
+    handleRedo,
+    handleMoveNode,
+    resetCanvasView,
+    notify,
+    isFullscreen,
+    activeView,
+    canvasZoom,
+    liveDrag,
+    inlineAnchor,
+    selectedNodeId,
+  ])
 
   const handleToggleReveal = useCallback((maskKey: string) => {
     setRevealedIds((prev) => {
@@ -483,6 +870,27 @@ export function App() {
   const handleSelectNode = useCallback((id: string) => {
     setSelectedNodeId(id)
   }, [])
+
+  const handleSidebarSelectNode = useCallback((id: string) => {
+    setSelectedNodeId(id)
+    setInlineAnchor(null)
+  }, [])
+
+  const handleSidebarFocusField = useCallback((key: string | null) => {
+    setSidebarFocusKey(key)
+    if (key) setInlineAnchor(null)
+  }, [])
+
+  const handleSidebarMaskToggled = useCallback(
+    (maskedNow: boolean, label: string) => {
+      notify(
+        maskedNow
+          ? `已标记挖空「${label}」（开启顶部「挖空提问」或导出双页 PPT 立即生效）`
+          : `已取消「${label}」的挖空`,
+      )
+    },
+    [notify],
+  )
 
   const handleEditField = useCallback((anchor: InlineEditAnchor, nodeId?: string) => {
     if (nodeId) setSelectedNodeId(nodeId)
@@ -532,8 +940,7 @@ export function App() {
         boardSideNotes: [newNote, ...prev.diagram.boardSideNotes].slice(0, 4),
       },
     }))
-    setLayout('board_layout')
-    notify(`已推入副板书警示卡「${item.tag}」，上方矢量板书已切换至「课堂主板书」`)
+    switchLayoutView('board_layout', treeDirection, `已推入副板书警示卡「${item.tag}」，上方矢量板书已切换至「课堂主板书」`)
   }
 
   const handlePushHookToBoard = (hook: OpeningHook) => {
@@ -552,8 +959,7 @@ export function App() {
         boardSideNotes: [newNote, ...prev.diagram.boardSideNotes].slice(0, 4),
       },
     }))
-    setLayout('board_layout')
-    notify(`已推入副板书思考例题「${hook.title}」`)
+    switchLayoutView('board_layout', treeDirection, `已推入副板书思考例题「${hook.title}」`)
   }
 
   /** 动态按需加载 pptxExporter（把 pptxgenjs + jszip 移出首屏包，首屏提速 65%+） */
@@ -587,7 +993,7 @@ export function App() {
   const handleExportSvg = () => {
     setExportMenuOpen(false)
     const svg = buildCleanSvg(scene)
-    const cleanTitle = lesson.meta.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 36)
+    const cleanTitle = sanitizeExportTitle(lesson.diagram.title, lesson.meta.title)
     downloadBlob(
       new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
       `${cleanTitle}_纯净矢量.svg`,
@@ -600,7 +1006,7 @@ export function App() {
     try {
       const svg = buildCleanSvg(scene)
       const blob = await svgToPngBlob(svg, 2)
-      const cleanTitle = lesson.meta.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 36)
+      const cleanTitle = sanitizeExportTitle(lesson.diagram.title, lesson.meta.title)
       downloadBlob(blob, `${cleanTitle}_2x高清.png`)
       notify('已导出 2x 高清大图 .png（2666×1500）')
     } catch (err) {
@@ -610,7 +1016,7 @@ export function App() {
 
   const handleExportJson = () => {
     setExportMenuOpen(false)
-    const cleanTitle = lesson.meta.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 36)
+    const cleanTitle = sanitizeExportTitle(lesson.diagram.title, lesson.meta.title)
     downloadBlob(
       new Blob([JSON.stringify(lesson, null, 2)], { type: 'application/json;charset=utf-8' }),
       `${cleanTitle}_备课工程.json`,
@@ -738,6 +1144,21 @@ export function App() {
                             })}
                           </div>
                         ))}
+                      </div>
+                    )}
+
+                    {isFileProtocol && (
+                      <div className="mt-1.5 rounded-lg border border-amber-200/80 bg-amber-50/75 px-2.5 py-2 text-[11px] leading-relaxed text-amber-900">
+                        <div className="font-semibold text-amber-950">
+                          {groupedTemplates.length > 0
+                            ? '便携离线单文件模式（已内置模板库）'
+                            : '当前为本地离线单文件模式（file://）'}
+                        </div>
+                        <div className="mt-0.5 text-amber-800/90">
+                          {groupedTemplates.length > 0
+                            ? '断网可直接使用上方内置学科模板与全部矢量导出，也可点下方按钮导入更多本地 .json 模板。'
+                            : '离线单文件无法自动扫描本地目录，请点击下方按钮打开「学科模板库」中的 .json 模板，全部编辑与 PPTX 导出均支持断网使用。'}
+                        </div>
                       </div>
                     )}
 
@@ -1033,10 +1454,8 @@ export function App() {
                                       key={m.id}
                                       type="button"
                                       onClick={() => {
-                                        setLayout(m.id)
-                                        setInlineAnchor(null)
+                                        switchLayoutView(m.id, treeDirection, `已切换样式：${m.label}`)
                                         setStylePickerOpen(false)
-                                        notify(`已切换样式：${m.label}`)
                                       }}
                                       className={`flex flex-col items-start rounded-lg border p-2.5 text-left transition ${
                                         active
@@ -1067,7 +1486,7 @@ export function App() {
                   )}
                 </div>
 
-                <div className="hidden items-center gap-1 xl:flex">
+                <div className="hidden items-center gap-1 2xl:flex">
                   {LAYOUT_META.filter((m) => m.quick && m.id !== layout)
                     .slice(0, 4)
                     .map((item) => {
@@ -1078,8 +1497,7 @@ export function App() {
                           type="button"
                           title={item.desc}
                           onClick={() => {
-                            setLayout(item.id)
-                            setInlineAnchor(null)
+                            switchLayoutView(item.id)
                           }}
                           className="inline-flex items-center gap-1 rounded-md border border-[#E3DDD3] bg-white px-2 py-1 text-[11px] font-medium text-[#57534E] transition hover:border-[#1C1917] hover:text-[#1C1917]"
                         >
@@ -1094,7 +1512,10 @@ export function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      setTreeDirection((d) => (d === 'top_down' ? 'left_right' : 'top_down'))
+                      switchLayoutView(
+                        'hierarchy_tree',
+                        treeDirection === 'top_down' ? 'left_right' : 'top_down',
+                      )
                     }
                     className="rounded-md border border-[#DFD9CE] bg-white px-2 py-1 text-[11px] font-medium text-[#C44D34] hover:border-[#C44D34]"
                   >
@@ -1292,9 +1713,9 @@ export function App() {
             {showTip && (
               <div className="flex items-center justify-between gap-2 border-b border-amber-200/70 bg-amber-50/75 px-4 py-1.5 text-[11px] text-amber-900">
                 <span>
-                  💡 <strong>极速上手</strong>：<strong>单击</strong>文字原地修改/换色/单独挖空 ·{' '}
-                  <strong>按住卡片拖动</strong>自由调整位置（鱼骨图连线自动跟随）·{' '}
-                  <strong>滚轮</strong>缩放画布 · 改完点右上角<strong>「导出 PPTX」</strong>
+                  💡 <strong>极速上手</strong>：<strong>单击</strong>文字原地改字/换色/挖空 ·{' '}
+                  <strong>拖动卡片或连接处小圆点（触点）</strong>，连线实时自动跟随（双击触点复位）·{' '}
+                  <strong>滚轮</strong>缩放 · 右上角<strong>「导出 PPTX」</strong>
                 </span>
                 <button
                   type="button"
@@ -1317,11 +1738,14 @@ export function App() {
             <div
               ref={stageRef}
               onMouseDown={(e) => {
-                if (e.button !== 0 || canvasZoom <= 1.0) return
+                if (canvasZoom <= 1.0) return
                 const target = e.target as HTMLElement | null
-                if (target?.closest('svg') || target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') {
-                  return
-                }
+                if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return
+                const isMiddleBtn = e.button === 1
+                const isSpacePan = e.button === 0 && spacePressed
+                const isBgDrag = e.button === 0 && !target?.closest('svg')
+                if (!isMiddleBtn && !isSpacePan && !isBgDrag) return
+                if (isMiddleBtn) e.preventDefault()
                 setIsDraggingPan(true)
                 dragStartRef.current = { mx: e.clientX, my: e.clientY, px: pan.x, py: pan.y }
               }}
@@ -1338,16 +1762,24 @@ export function App() {
                 })
               }}
               onMouseUp={() => {
+                if (panRafRef.current !== null) {
+                  cancelAnimationFrame(panRafRef.current)
+                  panRafRef.current = null
+                }
                 setIsDraggingPan(false)
                 dragStartRef.current = null
               }}
               onMouseLeave={() => {
+                if (panRafRef.current !== null) {
+                  cancelAnimationFrame(panRafRef.current)
+                  panRafRef.current = null
+                }
                 setIsDraggingPan(false)
                 dragStartRef.current = null
               }}
               onClick={() => setInlineAnchor(null)}
-              className={`swiss-grid-bg relative flex flex-1 flex-col items-center justify-center overflow-hidden p-4 sm:p-6 ${
-                canvasZoom > 1.0 ? (isDraggingPan ? 'cursor-grabbing' : 'cursor-grab') : ''
+              className={`swiss-grid-bg relative flex flex-1 flex-col items-center justify-center overflow-hidden px-4 pt-3 pb-12 sm:px-6 sm:pt-4 sm:pb-12 ${
+                canvasZoom > 1.0 ? (isDraggingPan ? 'cursor-grabbing' : spacePressed ? 'cursor-grab' : '') : ''
               }`}
             >
               {/* 可缩放平移的 16:9 幻灯片卡片主体（去卡顿过渡 + GPU 硬件加速） */}
@@ -1364,9 +1796,13 @@ export function App() {
                     scene={scene}
                     selectedNodeId={selectedNodeId}
                     activeFieldKey={activeFieldKey}
+                    panMode={spacePressed && canvasZoom > 1.0}
                     onSelectNode={handleSelectNode}
                     onEditField={handleEditField}
                     onMoveNode={handleMoveNode}
+                    onMoveHandle={handleMoveHandle}
+                    onResetHandle={handleResetHandle}
+                    onLiveDragChange={setLiveDrag}
                     onBackgroundClick={handleClearInline}
                     onToggleRevealMask={handleToggleReveal}
                   />
@@ -1393,7 +1829,7 @@ export function App() {
                 )}
               </div>
 
-              {/* 左下角：排版状态 */}
+              {/* 左下角：排版状态与交互提示 */}
               <div className="pointer-events-none absolute bottom-3 left-4 hidden items-center gap-2 rounded-full border border-[#DFD9CE] bg-white/90 px-3 py-1 text-[11px] text-[#57534E] shadow-xs backdrop-blur-xs sm:flex">
                 <CheckCircle2 className="h-3.5 w-3.5 text-[#1D5B4C]" />
                 <span>
@@ -1404,10 +1840,17 @@ export function App() {
                 <span className="text-[#A8A29E]">|</span>
                 <span className="font-mono text-[10px] text-[#78716C]">
                   {scene.metrics.primitiveCount} 原生矢量
+                  {scene.handles.length > 0 ? ` · ${scene.handles.length} 可拖触点` : ''}
                 </span>
+                {canvasZoom > 1.0 && (
+                  <>
+                    <span className="text-[#A8A29E]">|</span>
+                    <span className="text-[10px] text-[#A63A24]">按住 Space 或中键拖动画布</span>
+                  </>
+                )}
               </div>
 
-              {/* 右下角：画布缩放条 + 一键复位自由拖动卡片位置 */}
+              {/* 右下角：画布缩放条 + 一键复位卡片与触点位置 */}
               <div
                 onClick={(e) => e.stopPropagation()}
                 className="absolute right-4 bottom-3 z-20 flex items-center gap-1 rounded-full border border-[#DFD9CE] bg-white/95 px-2 py-1 text-xs shadow-md backdrop-blur-xs"
@@ -1416,11 +1859,11 @@ export function App() {
                   <>
                     <button
                       type="button"
-                      title="把所有手动拖过位的卡片恢复整齐网格"
+                      title="把所有手动拖过位的卡片与连接触点恢复默认对齐"
                       onClick={handleResetNodeOffsets}
                       className="inline-flex items-center gap-1 rounded-full bg-[#FBECE8] px-2 py-0.5 text-[11px] font-semibold text-[#A63A24] hover:bg-[#f5d5cd]"
                     >
-                      <Move className="h-3 w-3" /> 复位卡片
+                      <Move className="h-3 w-3" /> 复位位置
                     </button>
                     <div className="mx-0.5 h-3.5 w-px bg-[#E3DDD3]" />
                   </>
@@ -1469,22 +1912,10 @@ export function App() {
                 diagram={lesson.diagram}
                 layout={layout}
                 selectedNodeId={selectedNodeId}
-                onSelectNode={(id) => {
-                  setSelectedNodeId(id)
-                  setInlineAnchor(null)
-                }}
-                onFocusField={(key) => {
-                  setSidebarFocusKey(key)
-                  if (key) setInlineAnchor(null)
-                }}
+                onSelectNode={handleSidebarSelectNode}
+                onFocusField={handleSidebarFocusField}
                 onUpdateDiagram={handleUpdateDiagram}
-                onMaskToggled={(maskedNow, label) => {
-                  notify(
-                    maskedNow
-                      ? `已标记挖空「${label}」（开启顶部「挖空提问」或导出双页 PPT 立即生效）`
-                      : `已取消「${label}」的挖空`,
-                  )
-                }}
+                onMaskToggled={handleSidebarMaskToggled}
               />
             </div>
           )}

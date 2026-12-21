@@ -83,12 +83,16 @@ function renderSceneToSlide(pptx: PptxGenJS, slide: PptxGenJS.Slide, scene: Vect
     }
 
     if (prim.kind === 'line') {
-      const x = Math.min(prim.x1, prim.x2)
-      const y = Math.min(prim.y1, prim.y2)
-      const w = Math.abs(prim.x2 - prim.x1)
-      const h = Math.abs(prim.y2 - prim.y1)
-      const flipH = prim.x2 < prim.x1
-      const flipV = prim.y2 < prim.y1
+      const dx = prim.x2 - prim.x1
+      const dy = prim.y2 - prim.y1
+      const w = Math.abs(dx) < 0.002 ? 0 : Math.abs(dx)
+      const h = Math.abs(dy) < 0.002 ? 0 : Math.abs(dy)
+      // 防御极短/零长度线段，避免 PowerPoint/WPS 渲染畸形大箭头
+      if (Math.hypot(w, h) < 0.01) continue
+      const x = w === 0 ? prim.x1 : Math.min(prim.x1, prim.x2)
+      const y = h === 0 ? prim.y1 : Math.min(prim.y1, prim.y2)
+      const flipH = w > 0 && dx < -1e-4
+      const flipV = h > 0 && dy < -1e-4
 
       slide.addShape(pptx.ShapeType.line, {
         x,
@@ -832,7 +836,13 @@ export async function generatePatchedPptxBytes(
 
   const rawBuffer = (await pptx.write({ outputType: 'arraybuffer' })) as ArrayBuffer
   const patchedBytes = await patchPptxOoxml(rawBuffer)
-  const cleanTitle = pkg.meta.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 36)
+  const cleanTitle =
+    (pkg.diagram.title?.trim() || pkg.meta.title?.trim() || '未命名教学板书')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(/\s+/g, ' ')
+      .replace(/[. ]+$/g, '')
+      .slice(0, 36)
+      .trim() || '未命名教学板书'
   return {
     bytes: patchedBytes,
     filename: `${cleanTitle}_${suffix}.pptx`,

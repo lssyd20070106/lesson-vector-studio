@@ -67,6 +67,115 @@ const SAMPLE_MARKDOWN_LOGIC = `# 小李的排名变化
 - ①真 => 所以②假
 - 结论：小赵排名下降`
 
+/** 内置高质量跨学科公式拆解示例（无需截图与 API Key 即可一键体验拆解与转板书） */
+const DEMO_FORMULA_SPLIT: FormulaSplitResult = {
+  topic: '经典公式拆解示例（Attention & 杜邦 ROE）',
+  summary: '展示单张截图拆解后的符号释义、推导步骤与易错预警，支持一键转为 16:9 原生矢量推导板书',
+  formulas: [
+    {
+      id: 'demo_f1',
+      name: '自注意力机制 · 缩放点积',
+      latex: '\\text{Attention}(Q,K,V)=\\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V',
+      unicodeDisplay: 'Attention(Q, K, V) = softmax(QKᵀ / √dₖ) · V',
+      role: '权重缩放核心式',
+      parts: [
+        { symbol: 'Q, K, V', meaning: '查询、键、值矩阵', unitOrCondition: '维度 n×dₖ / n×dᵥ' },
+        { symbol: '√dₖ', meaning: '维数平方根缩放因子', unitOrCondition: '抑制高维点积方差膨胀' },
+        { symbol: 'softmax', meaning: '按行归一化概率权重', unitOrCondition: '每行权重和恒为 1' },
+      ],
+      derivationSteps: [
+        '计算 QKᵀ 得到序列词元两两相关性打分矩阵',
+        '同除 √dₖ 将点积方差稳定回 1，避免 softmax 进入梯度饱和区',
+        '按行做 softmax 归一化后再与 V 加权求和，输出上下文表征',
+      ],
+      pitfall: '高维下漏除 √dₖ 会使点积幅值激增，softmax 退化为近似 one-hot，导致反向传播梯度消失。',
+    },
+    {
+      id: 'demo_f2',
+      name: '杜邦分析体系 · ROE 拆解',
+      latex: '\\text{ROE}=\\frac{\\text{净利润}}{\\text{营业收入}}\\times\\frac{\\text{营业收入}}{\\text{总资产}}\\times\\frac{\\text{总资产}}{\\text{净资产}}',
+      unicodeDisplay: 'ROE = 销售净利率 × 总资产周转率 × 权益乘数',
+      role: '盈利杠杆三因子',
+      parts: [
+        { symbol: '销售净利率', meaning: '净利润 / 营业收入', unitOrCondition: '衡量盈利能力（%）' },
+        { symbol: '资产周转率', meaning: '营业收入 / 平均总资产', unitOrCondition: '衡量营运效率（次）' },
+        { symbol: '权益乘数', meaning: '平均总资产 / 平均净资产', unitOrCondition: '衡量财务杠杆（倍）' },
+      ],
+      derivationSteps: [
+        '从定义式 ROE = 净利润 / 平均净资产出发，分子分母同乘营业收入与平均总资产',
+        '分子分母重组，拆出盈利（净利率）、效率（周转率）与杠杆（权益乘数）三因子',
+        '配合连环替代法逐项归因，定位 ROE 变动的核心驱动力与风险点',
+      ],
+      pitfall: '高 ROE 未必等于强盈利：仅靠拉高权益乘数（高负债）推高 ROE 会放大偿债风险；且存量指标应取期初期末均值。',
+    },
+  ],
+}
+
+async function copyTextSafe(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch {
+      // file:// 或非 HTTPS 环境回落到临时 textarea 复制
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.setAttribute('readonly', '')
+    textarea.style.position = 'fixed'
+    textarea.style.left = '-9999px'
+    textarea.style.top = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+function isFileProtocol(): boolean {
+  return typeof window !== 'undefined' && window.location.protocol === 'file:'
+}
+
+function formatFriendlyAIError(err: unknown, mode: 'prep' | 'vision'): string {
+  const raw = err instanceof Error ? err.message : String(err || '')
+  if (/Failed to fetch|NetworkError|Load failed|CORS/i.test(raw)) {
+    return isFileProtocol()
+      ? '直连模型接口失败（本地 file:// 离线单文件模式下，部分厂商会拒绝无来源跨域请求）。建议：① 切到「零 Key 直转」免费使用；② 或在「AI 模型配置」改用本地 Ollama（开启 OLLAMA_ORIGINS=*）或支持跨域的中转接口。'
+      : '无法直连模型接口（常见原因：静态网页模式下该厂商未开启浏览器跨域 CORS，或网络受限）。建议：① 在「AI 模型配置」切换支持跨域的厂商（如 DeepSeek / 通义千问 / OpenRouter / Gemini）；② 或改用「零 Key 直转」免 Key 体验。'
+  }
+  if (mode === 'vision' && /image|vision|multimodal|content.*array|unsupported/i.test(raw)) {
+    return `${raw}（当前模型可能不支持图片识图，请在「AI 模型配置」切换带 👁 视觉图标的模型，或改用「零 Key 直转」）`
+  }
+  return raw || (mode === 'vision' ? '公式识别失败，请确认当前所选模型带“视觉”支持' : '生成失败，请检查模型配置后重试')
+}
+
+function formatFriendlyPdfError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '')
+  if (/password/i.test(raw)) {
+    return '该 PDF 已加密受密码保护，请先解除密码后再导入。'
+  }
+  if (/InvalidPDF|invalid pdf/i.test(raw)) {
+    return '无法读取该 PDF，请确认文件未损坏且为标准 PDF 格式。'
+  }
+  if (isFileProtocol() || /worker|CORS|SecurityError|origin|import/i.test(raw)) {
+    return '本地 PDF 解析受限（浏览器在 file:// 离线单文件模式下可能阻止 PDF Worker 启动）。可直接复制教材正文到「文本 / MD」，或截图后按 Ctrl+V 使用「截图拆公式」。'
+  }
+  return `PDF 解析失败：${raw || '请确认文件可正常打开，或改用文本/截图方式输入'}`
+}
+
+function formatFriendlyJsonError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || '')
+  if (err instanceof SyntaxError || /Unexpected|JSON|position/i.test(raw)) {
+    return 'JSON 格式不完整或语法有误：请确认已完整复制 AI 输出的大括号 {...} 内容（不要漏掉结尾括号），重新粘贴后再试。'
+  }
+  return raw || 'JSON 解析失败，请检查粘贴内容是否为完整 JSON'
+}
+
 function readImageAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -100,7 +209,9 @@ export function PrepWorkbench({
   const [imageHint, setImageHint] = useState<string>('')
   const [splittingFormula, setSplittingFormula] = useState(false)
   const [formulaResult, setFormulaResult] = useState<FormulaSplitResult | null>(null)
+  const [isDemoFormula, setIsDemoFormula] = useState(false)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
+  const formulaPanelRef = useRef<HTMLDivElement | null>(null)
 
   // PDF 提取状态
   const [pdfPageRange, setPdfPageRange] = useState('1-4')
@@ -111,13 +222,21 @@ export function PrepWorkbench({
   // 零 Key 外部 AI JSON 粘贴
   const [pastedJson, setPastedJson] = useState('')
   const [copiedKey, setCopiedKey] = useState<'prep' | 'formula' | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
 
   // AI 调用状态
   const [generating, setGenerating] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [errorHintAction, setErrorHintAction] = useState<'ai' | null>(null)
 
   // 随堂题答案折叠状态
   const [revealedQuizIds, setRevealedQuizIds] = useState<Record<string, boolean>>({})
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   // 支持在工作台全局 Ctrl+V 直接粘贴剪贴板截图！
   useEffect(() => {
@@ -131,13 +250,16 @@ export function PrepWorkbench({
             e.preventDefault()
             try {
               const url = await readImageAsDataUrl(file)
+              const ts = new Date().toLocaleTimeString().replace(/:/g, '-')
               setImageDataUrl(url)
-              setImageName(`剪贴板截图_${new Date().toLocaleTimeString()}.png`)
+              setImageName(`剪贴板截图_${ts}.png`)
               setInputMode('image')
               setErrorMsg(null)
+              setErrorHintAction(null)
               onNotify('已直接粘贴剪贴板截图！可一键拆分公式或整图生成逻辑图')
             } catch {
-              setErrorMsg('读取剪贴板图片失败')
+              setErrorMsg('读取剪贴板图片失败，请重新截图后再按 Ctrl+V 粘贴。')
+              setErrorHintAction(null)
             }
           }
           break
@@ -160,9 +282,11 @@ export function PrepWorkbench({
   const handleImageFile = async (file: File) => {
     if (!file.type.startsWith('image/')) {
       setErrorMsg('请选择 PNG / JPG / WebP 格式的截图或照片。')
+      setErrorHintAction(null)
       return
     }
     setErrorMsg(null)
+    setErrorHintAction(null)
     try {
       const url = await readImageAsDataUrl(file)
       setImageDataUrl(url)
@@ -170,25 +294,44 @@ export function PrepWorkbench({
       onNotify(`已载入截图：${file.name}`)
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '读取图片失败')
+      setErrorHintAction(null)
     }
   }
 
+  const handleLoadDemoFormulaSplit = () => {
+    setErrorMsg(null)
+    setErrorHintAction(null)
+    setFormulaResult(DEMO_FORMULA_SPLIT)
+    setIsDemoFormula(true)
+    onNotify('已载入公式拆解示例（Transformer 自注意力 + 杜邦 ROE），可点右侧「一键转为矢量推导板书」测试')
+    window.requestAnimationFrame(() => {
+      formulaPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    })
+  }
+
   const handlePdfSelect = async (file: File) => {
+    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+      setErrorMsg('请选择 .pdf 格式的教材或讲义文件。')
+      setErrorHintAction(null)
+      return
+    }
     setPdfLoading(true)
     setErrorMsg(null)
+    setErrorHintAction(null)
     try {
       const { extractPdfText } = await import('../services/pdfService')
       const res = await extractPdfText(file, pdfPageRange)
       setSourceText(res.text)
       setPdfMeta(
         `已提取《${file.name}》共 ${res.totalPages} 页中的第 ${res.extractedPages.join(', ')} 页（${res.text.length} 字）${
-          res.isLikelyScanned ? ' · 检测到文字极少，建议截图后使用「截图拆公式」识别' : ''
+          res.isLikelyScanned ? ' · 检测到文字极少（可能是扫描版），建议截图后用「截图拆公式」识别' : ''
         }`,
       )
       setInputMode('text')
       onNotify(`已本地解析 PDF 第 ${res.extractedPages.join(', ')} 页文本`)
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'PDF 解析失败')
+      setErrorMsg(formatFriendlyPdfError(err))
+      setErrorHintAction(null)
     } finally {
       setPdfLoading(false)
     }
@@ -196,7 +339,12 @@ export function PrepWorkbench({
 
   const handleMarkdownInstantConvert = () => {
     setErrorMsg(null)
-    const md = sourceText.trim() || SAMPLE_MARKDOWN_LOGIC
+    setErrorHintAction(null)
+    const usedSample = !sourceText.trim()
+    const md = usedSample ? SAMPLE_MARKDOWN_LOGIC : sourceText.trim()
+    if (usedSample) {
+      setSourceText(SAMPLE_MARKDOWN_LOGIC)
+    }
     try {
       const pkg = parseMarkdownOutlineToLesson(md, {
         subject,
@@ -205,23 +353,31 @@ export function PrepWorkbench({
         duration,
       })
       onApplyLesson(pkg)
-      onNotify(`0 秒本地直转完成：《${pkg.meta.title}》（已自动兼容 Markdown 与 LaTeX 公式）`)
+      onNotify(
+        usedSample
+          ? `已自动填入推理示例并 0 秒直转：《${pkg.meta.title}》（兼容 Markdown 与 LaTeX 公式）`
+          : `0 秒本地直转完成：《${pkg.meta.title}》（已自动兼容 Markdown 与 LaTeX 公式）`,
+      )
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Markdown 解析失败')
+      setErrorMsg(err instanceof Error ? err.message : 'Markdown 解析失败，请检查是否包含「## 分支标题」或「- 列表要点」。')
+      setErrorHintAction(null)
     }
   }
 
   const handleGenerateViaAI = async (withImage = false) => {
     if (!withImage && !sourceText.trim()) {
-      setErrorMsg('请先粘贴教材/Markdown 文本，或点击右上角“填入示例”直接体验。')
+      setErrorMsg('请先粘贴教材/Markdown 文本，或点击右上角“填入 MD 推理示例”直接体验。')
+      setErrorHintAction(null)
       return
     }
     if (withImage && !imageDataUrl) {
-      setErrorMsg('请先上传或 Ctrl+V 粘贴一张题目/教材/公式截图。')
+      setErrorMsg('请先上传或 Ctrl+V 粘贴一张题目/教材/公式截图，也可点击“体验公式拆解示例”先看效果。')
+      setErrorHintAction(null)
       return
     }
     setGenerating(true)
     setErrorMsg(null)
+    setErrorHintAction(null)
     try {
       const result = await generateLessonPrepViaAI(aiConfig, {
         ...currentInput,
@@ -231,7 +387,8 @@ export function PrepWorkbench({
       onApplyLesson(result)
       onNotify(`已生成《${result.meta.title}》备课决策包并同步矢量图`)
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '生成失败')
+      setErrorMsg(formatFriendlyAIError(err, withImage ? 'vision' : 'prep'))
+      setErrorHintAction('ai')
     } finally {
       setGenerating(false)
     }
@@ -239,43 +396,71 @@ export function PrepWorkbench({
 
   const handleSplitFormulaFromImage = async () => {
     if (!imageDataUrl) {
-      setErrorMsg('请先上传或直接 Ctrl+V 粘贴包含公式的截图。')
+      setErrorMsg('请先上传或直接 Ctrl+V 粘贴包含公式的截图，也可点击“体验公式拆解示例”免截图试用。')
+      setErrorHintAction(null)
       return
     }
     setSplittingFormula(true)
     setErrorMsg(null)
+    setErrorHintAction(null)
     try {
       const res = await extractAndSplitFormulasFromImage(aiConfig, imageDataUrl, imageHint)
       setFormulaResult(res)
+      setIsDemoFormula(false)
       onNotify(`截图公式拆分完成：共识别 ${res.formulas.length} 个核心公式`)
+      window.requestAnimationFrame(() => {
+        formulaPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      })
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '公式识别失败，请确认当前所选模型带“视觉”支持')
+      setErrorMsg(formatFriendlyAIError(err, 'vision'))
+      setErrorHintAction('ai')
     } finally {
       setSplittingFormula(false)
     }
   }
 
   const handleCopyPrompt = async (kind: 'prep' | 'formula') => {
+    setErrorMsg(null)
+    setErrorHintAction(null)
     const prompt =
       kind === 'prep' ? buildCopyableExternalPrompt(currentInput) : buildCopyableFormulaSplitPrompt()
-    await navigator.clipboard.writeText(prompt)
+    const ok = await copyTextSafe(prompt)
+    if (!ok) {
+      setErrorMsg('浏览器拦截了剪贴板写入，请检查浏览器权限或改用 HTTPS / 本地服务打开。')
+      return
+    }
     setCopiedKey(kind)
-    onNotify(
-      kind === 'prep'
-        ? '已复制整课/逻辑图拆解 Prompt，贴给网页版 AI 即可'
-        : '已复制截图拆公式专用 Prompt，带截图贴给网页版 AI 即可',
-    )
-    setTimeout(() => setCopiedKey(null), 2200)
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 2200)
+
+    if (kind === 'prep') {
+      onNotify(
+        sourceText.trim()
+          ? '已复制整课/逻辑图拆解 Prompt（含当前教材材料），贴给网页版 AI 即可'
+          : '未填教材文本，已附带示例材料复制整课 Prompt；也可先到「文本 / MD」粘贴教材后再复制',
+      )
+    } else {
+      onNotify('已复制截图拆公式专用 Prompt，连同公式截图贴给网页版 AI 即可')
+    }
   }
 
   const handleParsePastedJson = () => {
     setErrorMsg(null)
+    setErrorHintAction(null)
+    if (!pastedJson.trim()) {
+      setErrorMsg('请先将网页版 AI 返回的 JSON 内容粘贴到上方输入框。')
+      return
+    }
     try {
       if (pastedJson.includes('"formulas"') && !pastedJson.includes('"diagram"')) {
         const res = parseFormulaSplitJson(pastedJson)
         setFormulaResult(res)
+        setIsDemoFormula(false)
         setPastedJson('')
-        onNotify(`零 Key 公式拆分导入成功：共 ${res.formulas.length} 个公式`)
+        onNotify(`零 Key 公式拆分导入成功：共 ${res.formulas.length} 个公式，可一键转为矢量推导板书`)
+        window.requestAnimationFrame(() => {
+          formulaPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        })
         return
       }
       const parsed = parseLessonJsonResponse(pastedJson, currentInput)
@@ -283,7 +468,7 @@ export function PrepWorkbench({
       setPastedJson('')
       onNotify(`零 Key 导入成功：已生成《${parsed.meta.title}》`)
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'JSON 解析失败')
+      setErrorMsg(formatFriendlyJsonError(err))
     }
   }
 
@@ -554,6 +739,21 @@ export function PrepWorkbench({
                   </div>
                 )}
 
+                {/* 免截图快速体验公式拆解示例 */}
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E7D8C8] bg-[#FCF9F4] px-3 py-2">
+                  <span className="text-[11px] leading-snug text-[#57534E]">
+                    手边暂无截图？一键看符号拆解与推导板书效果
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleLoadDemoFormulaSplit}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[#C44D34]/45 bg-[#FBECE8] px-2.5 py-1 text-[11px] font-semibold text-[#A63A24] transition hover:border-[#C44D34] hover:bg-[#f7dfd9]"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    体验公式拆解示例
+                  </button>
+                </div>
+
                 <input
                   type="text"
                   value={imageHint}
@@ -614,12 +814,13 @@ export function PrepWorkbench({
               <div className="space-y-3">
                 <label className="block">
                   <span className="mb-1 block text-[11px] font-medium text-[#78716C]">
-                    指定提取页码（如 1-4 或 12, 14-15；留空默认前 6 页）
+                    指定提取页码（如 1-4 或 12, 14-15；留空默认前 6 页，单次最多 12 页）
                   </span>
                   <input
                     type="text"
                     value={pdfPageRange}
                     onChange={(e) => setPdfPageRange(e.target.value)}
+                    placeholder="如：1-4 或 12, 14-15"
                     className="w-full rounded-lg border border-[#DFD9CE] px-2.5 py-1.5 font-mono text-xs focus:border-[#C44D34] focus:outline-none"
                   />
                 </label>
@@ -627,7 +828,7 @@ export function PrepWorkbench({
                 <input
                   ref={pdfInputRef}
                   type="file"
-                  accept="application/pdf"
+                  accept="application/pdf,.pdf"
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0]
@@ -638,8 +839,15 @@ export function PrepWorkbench({
                 <button
                   type="button"
                   disabled={pdfLoading}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    if (pdfLoading) return
+                    const file = e.dataTransfer.files?.[0]
+                    if (file) void handlePdfSelect(file)
+                  }}
                   onClick={() => pdfInputRef.current?.click()}
-                  className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#D6D0C4] bg-[#FAF8F4] px-4 py-8 text-center transition hover:border-[#C44D34] hover:bg-[#FBECE8]/30"
+                  className="flex w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#D6D0C4] bg-[#FAF8F4] px-4 py-8 text-center transition hover:border-[#C44D34] hover:bg-[#FBECE8]/30 disabled:opacity-60"
                 >
                   {pdfLoading ? (
                     <Loader2 className="h-6 w-6 animate-spin text-[#C44D34]" />
@@ -647,12 +855,18 @@ export function PrepWorkbench({
                     <FileUp className="h-6 w-6 text-[#78716C]" />
                   )}
                   <div className="text-xs font-semibold text-[#1C1917]">
-                    {pdfLoading ? '正在浏览器本地解析 PDF...' : '点击选择本地教材 / 讲义 PDF'}
+                    {pdfLoading ? '正在浏览器本地解析 PDF...' : '点击选择或拖入本地教材 / 讲义 PDF'}
                   </div>
                   <div className="text-[11px] text-[#78716C]">
-                    100% 浏览器本地提取文字，不上传至任何第三方服务器
+                    100% 浏览器本地提取文字，不上传至任何第三方服务器（扫描版请用「截图拆公式」）
                   </div>
                 </button>
+                {isFileProtocol() && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/75 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-900">
+                    提示：当前为本地 <code className="font-mono">file://</code> 离线单文件模式，部分浏览器会限制 PDF
+                    Worker 加载；若解析失败，可直接复制 PDF 文字到「文本 / MD」或截图按 Ctrl+V 识图。
+                  </div>
+                )}
               </div>
             )}
 
@@ -683,8 +897,20 @@ export function PrepWorkbench({
                 </div>
 
                 <label className="block">
-                  <span className="mb-1 block text-[11px] font-medium text-[#78716C]">
-                    粘贴网页版 AI 返回的 JSON（自动识别整课包或公式拆分包）
+                  <span className="mb-1 flex items-center justify-between gap-2 text-[11px] font-medium text-[#78716C]">
+                    <span>粘贴网页版 AI 返回的 JSON（自动识别整课包或公式拆分包）</span>
+                    {pastedJson.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPastedJson('')
+                          setErrorMsg(null)
+                        }}
+                        className="shrink-0 text-[10px] font-medium text-[#C44D34] hover:underline"
+                      >
+                        清空
+                      </button>
+                    )}
                   </span>
                   <textarea
                     rows={6}
@@ -707,8 +933,31 @@ export function PrepWorkbench({
             )}
 
             {errorMsg && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
-                {errorMsg}
+              <div className="space-y-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs leading-relaxed text-red-800">
+                <div>{errorMsg}</div>
+                {errorHintAction === 'ai' && (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={onOpenAISettings}
+                      className="font-semibold text-[#A63A24] underline underline-offset-2 hover:text-[#7C2D12]"
+                    >
+                      打开 AI 模型配置
+                    </button>
+                    <span className="text-red-300">|</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInputMode('zero_key')
+                        setErrorMsg(null)
+                        setErrorHintAction(null)
+                      }}
+                      className="font-semibold text-[#1D5B4C] underline underline-offset-2 hover:text-[#134E4A]"
+                    >
+                      切到「零 Key 直转」免费使用
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -719,18 +968,26 @@ export function PrepWorkbench({
       <section className="lg:col-span-8 space-y-4">
         {/* 截图公式拆分展示板 */}
         {formulaResult && (
-          <div className="overflow-hidden rounded-xl border-2 border-[#C44D34]/45 bg-white shadow-sm">
+          <div
+            ref={formulaPanelRef}
+            className="overflow-hidden rounded-xl border-2 border-[#C44D34]/45 bg-white shadow-sm"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFEAE0] bg-[#FBECE8]/55 px-4 py-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Sigma className="h-4 w-4 text-[#C44D34]" />
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sigma className="h-4 w-4 shrink-0 text-[#C44D34]" />
                   <h3 className="text-sm font-bold text-[#1C1917]">
-                    截图公式拆分结果：{formulaResult.topic}（共 {formulaResult.formulas.length} 式）
+                    公式拆解结果：{formulaResult.topic}（共 {formulaResult.formulas.length} 式）
                   </h3>
+                  {isDemoFormula && (
+                    <span className="rounded-full border border-[#C44D34]/35 bg-white px-2 py-0.5 text-[10px] font-semibold text-[#A63A24]">
+                      内置演示示例
+                    </span>
+                  )}
                 </div>
                 <p className="mt-0.5 text-xs text-[#57534E]">{formulaResult.summary}</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -744,38 +1001,62 @@ export function PrepWorkbench({
                     onGoToCanvas()
                     onNotify('已把拆分后的公式转为 16:9 原生矢量推导板书')
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#C44D34] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#A63A24]"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#C44D34] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#A63A24]"
                 >
                   一键转为矢量推导板书 <ArrowRight className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFormulaResult(null)}
-                  className="rounded-md border border-[#DFD9CE] bg-white px-2 py-1 text-[11px] text-[#78716C] hover:text-[#1C1917]"
+                  onClick={() => {
+                    setFormulaResult(null)
+                    setIsDemoFormula(false)
+                  }}
+                  className="shrink-0 whitespace-nowrap rounded-md border border-[#DFD9CE] bg-white px-2 py-1 text-[11px] text-[#78716C] hover:text-[#1C1917]"
                 >
                   收起
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-2">
+            <div
+              className={`grid grid-cols-1 gap-3 p-4 ${
+                formulaResult.formulas.length > 1 ? 'md:grid-cols-2' : ''
+              }`}
+            >
               {formulaResult.formulas.map((item) => (
                 <div
                   key={item.id}
                   className="space-y-2.5 rounded-lg border border-[#E3DDD3] bg-[#FAF8F4] p-3.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#1C1917]">{item.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(item.unicodeDisplay)
-                        onNotify(`已复制公式：${item.unicodeDisplay}`)
-                      }}
-                      className="inline-flex items-center gap-1 rounded border border-[#DFD9CE] bg-white px-2 py-0.5 text-[10px] font-medium text-[#44403C] hover:border-[#C44D34]"
-                    >
-                      <ClipboardCopy className="h-3 w-3" /> 复制式子
-                    </button>
+                    <span className="min-w-0 truncate text-xs font-bold text-[#1C1917]">
+                      {item.name}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await copyTextSafe(item.unicodeDisplay)
+                          onNotify(ok ? `已复制公式：${item.unicodeDisplay}` : '复制失败，请手动选中复制')
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[#DFD9CE] bg-white px-2 py-0.5 text-[10px] font-medium text-[#44403C] hover:border-[#C44D34]"
+                      >
+                        <ClipboardCopy className="h-3 w-3" /> 复制式子
+                      </button>
+                      {item.latex && (
+                        <button
+                          type="button"
+                          title="复制原始 LaTeX 代码"
+                          onClick={async () => {
+                            const ok = await copyTextSafe(item.latex)
+                            onNotify(ok ? '已复制 LaTeX 源码' : '复制失败，请手动选中复制')
+                          }}
+                          className="shrink-0 whitespace-nowrap rounded border border-[#DFD9CE] bg-white px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#57534E] hover:border-[#C44D34] hover:text-[#C44D34]"
+                        >
+                          LaTeX
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="rounded-md border border-[#DFD9CE] bg-white px-3 py-2 text-center font-mono text-sm font-bold text-[#1B365D]">
@@ -866,7 +1147,7 @@ export function PrepWorkbench({
                 {previewScene.metrics.primitiveCount} 个原生矢量对象 · 0 位图）
               </span>
               <span className="font-semibold text-[#C44D34] group-hover:underline">
-                点击画布切 6 类图型 / 换主题 / 挖空演练 →
+                点击画布切 9 类图型 / 换主题 / 拖触点 / 挖空演练 →
               </span>
             </div>
           </div>

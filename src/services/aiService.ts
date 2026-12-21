@@ -271,7 +271,7 @@ export async function fetchProviderModels(config: AIConfig): Promise<string[]> {
   return ids
 }
 
-/** 构造备课拆解与逻辑推理图生成 Prompt（已纳入第 6 类图型 reasoning_tree） */
+/** 构造备课拆解与逻辑推理图生成 Prompt（已覆盖全部 9 类教学图型） */
 export function buildLessonPrepPrompt(input: PrepRequestInput): { system: string; user: string } {
   const stageDesc =
     input.stage === 'high_school'
@@ -292,14 +292,17 @@ export function buildLessonPrepPrompt(input: PrepRequestInput): { system: string
 - 禁止输出“创设情境、激发兴趣、小组合作讨论、培养核心素养”等空洞套话；
 - 所有内容必须高度具体、基于给定材料，说人话、讲机理、给真案例。
 
-【6 类教学图型自动匹配规则（recommendedLayout 六选一）】
-1. "reasoning_tree"（XMind 风格多分支逻辑推理图）：遇到归谬法、反证法、真假话推理、数学/物理分类讨论（如 a>0/a=0/a<0）或决策分叉树时【优先选用】！
+【9 类教学图型自动匹配规则（recommendedLayout 九选一）】
+1. "reasoning_tree"（XMind 归谬逻辑树）：遇到归谬法、反证法、真假话推理、数学/物理分类讨论（如 a>0/a=0/a<0）或决策分叉树时【优先选用】！
    - 规则：rootConcept 为分叉原点；nodes 为 2~4 条推理分支；每条分支的 emphasis 用 "warning" 表示红色矛盾排除枝、"key" 表示绿色确定成立枝、"normal" 表示蓝灰中性讨论枝；points 为简短的一步一句中间推导（每条 ≤16 字），conclusion 为醒目的终局结论（≤12 字，如"产生矛盾，排除"或"小赵排名下降"）。
-2. "board_layout"：完整新授课/复习课，含核心推导链 + 关键公式/易错警示/典例副板书；
-3. "compare_matrix"：2~5 个并列概念/流派辨析（每条 points 必须使用 "维度：内容" 键值对格式）；
-4. "timeline_evo"：含清晰年代/历史阶段演进（每个节点填写 stageLabel 如 "1765-1779"）；
-5. "logic_flow"：清晰先后因果/实验步骤/算法推导链（每个节点填写 nextLabel）；
-6. "hierarchy_tree"：单一母概念静态向下拆解。
+2. "xmind_right"（XMind 向右逻辑图）：左根向右展开主干枝条，适合章节知识体系总览、财务/指标因子拆解（如杜邦分析）与系统架构梳理；
+3. "xmind_org"（经典组织架构树）：自上而下分支 + 左侧竖枝缩进列出要点，适合概念层级分类、制度体系或模块架构拆解；
+4. "fishbone"（因果鱼骨图）：多维度原因斜骨汇聚指向右侧鱼头结果，适合历史事件多因归因、实验误差/系统故障根因分析；
+5. "board_layout"（课堂主板书）：完整新授课/复习课，含核心推导链 + 关键公式/易错警示/典例副板书；
+6. "compare_matrix"（概念辨析矩阵）：2~5 个并列概念/流派辨析（每条 points 必须使用 "维度：内容" 键值对格式）；
+7. "timeline_evo"（演进时间轴）：含清晰年代/历史阶段演进（每个节点填写 stageLabel 如 "1765-1779"）；
+8. "logic_flow"（步骤推导链）：清晰先后因果/实验步骤/算法推导链（每个节点填写 nextLabel）；
+9. "hierarchy_tree"（知识层级卡片树）：单一母概念静态向下/向右展开为并列卡片。
 
 【单页 16:9 防溢出硬性约束】
 - diagram.nodes 严格控制在 2~5 个（绝对不超过 6 个）；
@@ -316,7 +319,7 @@ export function buildLessonPrepPrompt(input: PrepRequestInput): { system: string
     "duration": "${input.duration}",
     "bigIdea": "一句话直击本质的核心命题（≤45字）"
   },
-  "recommendedLayout": "reasoning_tree | board_layout | hierarchy_tree | logic_flow | compare_matrix | timeline_evo",
+  "recommendedLayout": "reasoning_tree | xmind_right | xmind_org | fishbone | board_layout | hierarchy_tree | logic_flow | compare_matrix | timeline_evo",
   "diagram": {
     "title": "16:9 矢量板书主标题（≤24字）",
     "subtitle": "一句话主线逻辑副标题（≤36字）",
@@ -332,7 +335,7 @@ export function buildLessonPrepPrompt(input: PrepRequestInput): { system: string
         "stageLabel": "阶段/年代/分支标",
         "nextLabel": "推导链连接词（可选）",
         "points": ["一步推导或具体要点1", "一步推导或具体要点2"],
-        "conclusion": "reasoning_tree 专用终局结论（无则省略）"
+        "conclusion": "reasoning_tree / xmind_right / xmind_org 可选终局结论（无则省略）"
       }
     ],
     "boardSideNotes": [

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -9,9 +9,15 @@ import {
   FileText,
   Layers,
   Plus,
+  RotateCcw,
   Trash2,
 } from 'lucide-react'
-import { isNodeSlotSelectedForMask, toggleNodeMaskSlot } from './InlineFieldPopover'
+import {
+  hasDiagramNodeOffset,
+  isNodeSlotSelectedForMask,
+  removePointAndReindexMasks,
+  toggleNodeMaskSlot,
+} from './InlineFieldPopover'
 import { NODE_COLOR_LIST } from '../engine/themes'
 import type {
   BoardSideNote,
@@ -31,7 +37,7 @@ interface NodeInspectorProps {
   onMaskToggled?: (maskedNow: boolean, label: string) => void
 }
 
-export function NodeInspector({
+export const NodeInspector = memo(function NodeInspector({
   diagram,
   layout,
   selectedNodeId,
@@ -135,6 +141,8 @@ export function NodeInspector({
   const isFlow = layout === 'logic_flow'
   const isBoard = layout === 'board_layout'
   const activeColor: NodeColorId = activeNode?.color ?? 'auto'
+  const activeHasOffset = hasDiagramNodeOffset(activeNode)
+  const activeIsAllMasked = activeNode ? isNodeSlotSelectedForMask(activeNode, 'all') : false
 
   return (
     <aside className="flex h-full flex-col border-l border-[#E3DDD3] bg-white">
@@ -143,25 +151,25 @@ export function NodeInspector({
         <button
           type="button"
           onClick={() => setTab('nodes')}
-          className={`flex flex-1 items-center justify-center gap-1.5 rounded-t-md px-3 py-2 text-xs font-semibold transition-colors ${
+          className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 py-2 text-xs font-semibold transition-colors ${
             tab === 'nodes'
               ? 'border border-b-0 border-[#E3DDD3] bg-white text-[#1C1917]'
               : 'text-[#78716C] hover:text-[#1C1917]'
           }`}
         >
-          <Layers className="h-3.5 w-3.5" />
+          <Layers className="h-3.5 w-3.5 shrink-0" />
           {isReasoning ? `分支内容 (${diagram.nodes.length})` : `卡片内容 (${diagram.nodes.length})`}
         </button>
         <button
           type="button"
           onClick={() => setTab('board')}
-          className={`flex flex-1 items-center justify-center gap-1.5 rounded-t-md px-3 py-2 text-xs font-semibold transition-colors ${
+          className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-t-md px-2.5 py-2 text-xs font-semibold transition-colors ${
             tab === 'board'
               ? 'border border-b-0 border-[#E3DDD3] bg-white text-[#1C1917]'
               : 'text-[#78716C] hover:text-[#1C1917]'
           }`}
         >
-          <FileText className="h-3.5 w-3.5" />
+          <FileText className="h-3.5 w-3.5 shrink-0" />
           {isBoard ? '标题与右侧副板书' : '标题与中心主题'}
         </button>
       </div>
@@ -170,13 +178,14 @@ export function NodeInspector({
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
           {/* 快速点选卡片栏 */}
           <div>
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2 flex items-center justify-between gap-2">
               <span className="text-[11px] text-[#78716C]">点选卡片，或直接点左侧画布修改</span>
               <button
                 type="button"
                 onClick={addNode}
                 disabled={diagram.nodes.length >= 6}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#DFD9CE] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-medium text-[#1C1917] transition hover:border-[#C44D34] hover:text-[#C44D34] disabled:opacity-40"
+                title={diagram.nodes.length >= 6 ? '单页最多支持 6 张卡片以保证排版清晰' : '新增一张卡片'}
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[#DFD9CE] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-medium text-[#1C1917] transition hover:border-[#C44D34] hover:text-[#C44D34] disabled:opacity-40"
               >
                 <Plus className="h-3 w-3" /> 加一张
               </button>
@@ -185,10 +194,12 @@ export function NodeInspector({
               {diagram.nodes.map((node, i) => {
                 const isSel = activeNode?.id === node.id
                 const hasMask = Boolean(node.masked || (node.maskedFields && node.maskedFields.length > 0))
+                const hasOffset = hasDiagramNodeOffset(node)
                 return (
                   <button
                     key={node.id}
                     type="button"
+                    title={hasOffset ? `${node.title}（已微调位置）` : node.title}
                     onClick={() => onSelectNode(node.id)}
                     className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition ${
                       isSel
@@ -198,7 +209,7 @@ export function NodeInspector({
                   >
                     <span className="font-mono text-[10px] opacity-65">0{i + 1}</span>
                     <span className="max-w-[92px] truncate">{node.title}</span>
-                    {hasMask && <EyeOff className="h-3 w-3 text-[#C44D34]" />}
+                    {hasMask && <EyeOff className="h-3 w-3 shrink-0 text-[#C44D34]" />}
                   </button>
                 )
               })}
@@ -207,12 +218,30 @@ export function NodeInspector({
 
           {activeNode && (
             <div className="space-y-3 border-t border-[#EFEAE0] pt-3">
-              {/* 卡片顺序与删除 */}
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#1C1917]">
+              {/* 卡片顺序、位置复位与删除 */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-xs font-bold text-[#1C1917]">
                   第 {activeIdx + 1} {isReasoning ? '条推理分支' : '张卡片'}
                 </span>
-                <div className="flex items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1">
+                  {activeHasOffset && (
+                    <button
+                      type="button"
+                      title="恢复当前卡片与连接触点到默认网格位置"
+                      onClick={() =>
+                        updateNode(activeNode.id, {
+                          offsetX: undefined,
+                          offsetY: undefined,
+                          anchorOffsetX: undefined,
+                          anchorOffsetY: undefined,
+                        })
+                      }
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[#E7C6BD] bg-[#FBECE8] px-1.5 py-0.5 text-[10px] font-semibold text-[#A63A24] transition hover:border-[#C44D34] hover:bg-[#f5d5cd]"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      复位位置
+                    </button>
+                  )}
                   <button
                     type="button"
                     title="前移"
@@ -233,7 +262,7 @@ export function NodeInspector({
                   </button>
                   <button
                     type="button"
-                    title="删除此卡片"
+                    title={diagram.nodes.length <= 1 ? '至少保留 1 张卡片' : '删除此卡片'}
                     disabled={diagram.nodes.length <= 1}
                     onClick={() => removeNode(activeNode.id)}
                     className="rounded border border-[#E3DDD3] p-1 text-[#B91C1C] hover:bg-red-50 disabled:opacity-30"
@@ -270,8 +299,9 @@ export function NodeInspector({
                 <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#E3DDD3] bg-[#FAF8F4] px-2.5 py-2">
                   <button
                     type="button"
+                    aria-pressed={activeColor === 'auto'}
                     onClick={() => updateNode(activeNode.id, { color: 'auto' })}
-                    className={`rounded-md px-2 py-0.5 text-[11px] transition ${
+                    className={`shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] transition ${
                       activeColor === 'auto'
                         ? 'bg-[#1C1917] font-semibold text-white'
                         : 'border border-[#DFD9CE] bg-white text-[#57534E] hover:border-[#1C1917]'
@@ -286,8 +316,10 @@ export function NodeInspector({
                         key={c.id}
                         type="button"
                         title={c.label}
+                        aria-label={`选择${c.label}`}
+                        aria-pressed={selected}
                         onClick={() => updateNode(activeNode.id, { color: c.id })}
-                        className={`h-5 w-5 rounded-full border border-black/15 transition ${
+                        className={`h-5 w-5 shrink-0 rounded-full border border-black/15 transition ${
                           selected
                             ? 'scale-110 ring-2 ring-[#1C1917] ring-offset-1'
                             : 'hover:scale-110'
@@ -394,12 +426,10 @@ export function NodeInspector({
                           </button>
                           <button
                             type="button"
-                            title="删除此条"
+                            title={activeNode.points.length <= 1 ? '至少保留 1 条要点' : '删除此条'}
                             disabled={activeNode.points.length <= 1}
                             onClick={() =>
-                              updateNode(activeNode.id, {
-                                points: activeNode.points.filter((_, idx) => idx !== pIdx),
-                              })
+                              updateNode(activeNode.id, removePointAndReindexMasks(activeNode, pIdx))
                             }
                             className="rounded p-1 text-[#A8A29E] hover:bg-red-50 hover:text-[#B91C1C] disabled:opacity-30"
                           >
@@ -415,14 +445,14 @@ export function NodeInspector({
               {/* 4. 底部实心结论框（自带独立挖空眼睛按钮） */}
               {(isReasoning || layout === 'xmind_right' || layout === 'xmind_org') && (
                 <div>
-                  <div className="mb-1 flex items-center justify-between">
+                  <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-[#78716C]">
                       底部终局结论框（实心高亮色块）
                     </span>
                     <button
                       type="button"
                       onClick={() => handleToggleMask(activeNode, 'conclusion', '底部结论框')}
-                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
                         isNodeSlotSelectedForMask(activeNode, 'conclusion')
                           ? 'bg-[#FBECE8] text-[#C44D34]'
                           : 'text-[#78716C] hover:bg-[#FAF8F4] hover:text-[#1C1917]'
@@ -447,36 +477,43 @@ export function NodeInspector({
                       updateNode(activeNode.id, { conclusion: e.target.value || undefined })
                     }
                     {...bindFocus(`node.${activeNode.id}.conclusion`)}
-                    className="w-full rounded-md border border-[#DFD9CE] bg-white px-2.5 py-1.5 text-xs font-semibold focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
+                    className={`w-full rounded-md border px-2.5 py-1.5 text-xs font-semibold focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none ${
+                      isNodeSlotSelectedForMask(activeNode, 'conclusion')
+                        ? 'border-[#C44D34]/60 bg-[#FBECE8]/35'
+                        : 'border-[#DFD9CE] bg-white'
+                    }`}
                   />
                 </div>
               )}
 
               {/* 5. 整卡挖空总开关 + 清除局部挖空 */}
-              <div className="flex items-center justify-between rounded-lg border border-[#E3DDD3] bg-[#FAF8F4] px-2.5 py-2">
-                <div>
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E3DDD3] bg-[#FAF8F4] px-2.5 py-2">
+                <label className="min-w-0 flex-1 cursor-pointer">
                   <div className="text-xs font-semibold text-[#1C1917]">整张卡片全部挖空</div>
                   <div className="text-[10px] text-[#78716C]">
-                    {activeNode.maskedFields && activeNode.maskedFields.length > 0 && !activeNode.maskedFields.includes('all')
-                      ? `当前已精挑 ${activeNode.maskedFields.length} 处局部挖空`
-                      : '也可点上面各条右侧 👁 单独挑位置挖空'}
+                    {activeIsAllMasked
+                      ? '当前整卡已挖空（可点上方 👁 单独取消某条）'
+                      : activeNode.maskedFields && activeNode.maskedFields.length > 0
+                        ? `当前已精挑 ${activeNode.maskedFields.length} 处局部挖空`
+                        : '也可点上面各条右侧 👁 单独挑位置挖空'}
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5">
+                </label>
+                <div className="flex shrink-0 items-center gap-1.5">
                   {(activeNode.masked || (activeNode.maskedFields && activeNode.maskedFields.length > 0)) && (
                     <button
                       type="button"
                       onClick={() => updateNode(activeNode.id, { masked: false, maskedFields: [] })}
-                      className="rounded border border-[#DFD9CE] bg-white px-1.5 py-0.5 text-[10px] text-[#57534E] hover:text-[#C44D34]"
+                      className="shrink-0 whitespace-nowrap rounded border border-[#DFD9CE] bg-white px-1.5 py-0.5 text-[10px] text-[#57534E] hover:border-[#C44D34] hover:text-[#C44D34]"
                     >
                       清空
                     </button>
                   )}
                   <input
                     type="checkbox"
-                    checked={isNodeSlotSelectedForMask(activeNode, 'all')}
+                    aria-label="整张卡片全部挖空"
+                    checked={activeIsAllMasked}
                     onChange={() => handleToggleMask(activeNode, 'all', '整张卡片')}
-                    className="h-4 w-4 accent-[#C44D34]"
+                    className="h-4 w-4 cursor-pointer accent-[#C44D34]"
                   />
                 </div>
               </div>
@@ -498,19 +535,27 @@ export function NodeInspector({
                 {showAdvanced && (
                   <div className="mt-2 space-y-2.5">
                     <div>
-                      <div className="mb-1 flex items-center justify-between">
+                      <div className="mb-1 flex items-center justify-between gap-2">
                         <span className="text-[11px] text-[#78716C]">独立公式框（支持 $LaTeX$）</span>
                         {activeNode.formula && (
                           <button
                             type="button"
                             onClick={() => handleToggleMask(activeNode, 'formula', '公式栏')}
-                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-semibold transition ${
                               isNodeSlotSelectedForMask(activeNode, 'formula')
                                 ? 'bg-[#FBECE8] text-[#C44D34]'
-                                : 'text-[#78716C] hover:text-[#1C1917]'
+                                : 'text-[#78716C] hover:bg-[#FAF8F4] hover:text-[#1C1917]'
                             }`}
                           >
-                            {isNodeSlotSelectedForMask(activeNode, 'formula') ? '已挖空公式' : '单独挖空公式'}
+                            {isNodeSlotSelectedForMask(activeNode, 'formula') ? (
+                              <>
+                                <EyeOff className="h-3 w-3" /> 已挖空公式
+                              </>
+                            ) : (
+                              <>
+                                <Eye className="h-3 w-3" /> 挖空公式
+                              </>
+                            )}
                           </button>
                         )}
                       </div>
@@ -522,7 +567,11 @@ export function NodeInspector({
                           updateNode(activeNode.id, { formula: e.target.value || undefined })
                         }
                         {...bindFocus(`node.${activeNode.id}.formula`)}
-                        className="w-full rounded-md border border-[#DFD9CE] bg-[#FAF8F4] px-2.5 py-1.5 font-mono text-xs focus:border-[#D97706] focus:bg-white focus:outline-none"
+                        className={`w-full rounded-md border px-2.5 py-1.5 font-mono text-xs focus:border-[#D97706] focus:bg-white focus:outline-none ${
+                          activeNode.formula && isNodeSlotSelectedForMask(activeNode, 'formula')
+                            ? 'border-[#C44D34]/60 bg-[#FBECE8]/35'
+                            : 'border-[#DFD9CE] bg-[#FAF8F4]'
+                        }`}
                       />
                     </div>
                     <label className="block">
@@ -593,15 +642,16 @@ export function NodeInspector({
           </div>
 
           <div className="border-t border-[#EFEAE0] pt-3 space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-[#78716C]">
                 右侧副板书（仅「课堂主板书」显示）
               </span>
               <button
                 type="button"
                 disabled={diagram.boardSideNotes.length >= 4}
+                title={diagram.boardSideNotes.length >= 4 ? '副板书最多支持 4 张以保证阅读清晰' : '新增一张副板书'}
                 onClick={addSideNote}
-                className="inline-flex items-center gap-1 rounded border border-[#DFD9CE] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-medium hover:border-[#C44D34] hover:text-[#C44D34] disabled:opacity-40"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[#DFD9CE] bg-[#FAF8F4] px-2 py-0.5 text-[11px] font-medium hover:border-[#C44D34] hover:text-[#C44D34] disabled:opacity-40"
               >
                 <Plus className="h-3 w-3" /> 添加
               </button>
@@ -618,7 +668,7 @@ export function NodeInspector({
                     onChange={(e) =>
                       updateSideNote(sn.id, { kind: e.target.value as BoardSideNote['kind'] })
                     }
-                    className="rounded border border-[#DFD9CE] bg-white px-1.5 py-1 text-[11px]"
+                    className="shrink-0 rounded border border-[#DFD9CE] bg-white px-1.5 py-1 text-[11px]"
                   >
                     <option value="formula">核心公式</option>
                     <option value="warning">易错警示</option>
@@ -629,12 +679,13 @@ export function NodeInspector({
                     value={sn.title}
                     onChange={(e) => updateSideNote(sn.id, { title: e.target.value })}
                     {...bindFocus(`sideNote.${sn.id}.title`)}
-                    className="flex-1 rounded border border-[#DFD9CE] bg-white px-2 py-1 text-xs font-medium focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
+                    className="min-w-0 flex-1 rounded border border-[#DFD9CE] bg-white px-2 py-1 text-xs font-medium focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                   />
                   <button
                     type="button"
+                    title="删除此副板书"
                     onClick={() => removeSideNote(sn.id)}
-                    className="rounded p-1 text-[#A8A29E] hover:text-[#B91C1C]"
+                    className="shrink-0 rounded p-1 text-[#A8A29E] hover:bg-red-50 hover:text-[#B91C1C]"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -653,4 +704,4 @@ export function NodeInspector({
       )}
     </aside>
   )
-}
+})

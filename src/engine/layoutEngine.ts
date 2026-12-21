@@ -5,6 +5,7 @@ import {
   SLIDE_W,
   type BoardSideNote,
   type DiagramNode,
+  type DragHandle,
   type InteractiveHitbox,
   type LayoutOptions,
   type LessonDiagram,
@@ -26,6 +27,329 @@ function nextId(prefix: string): string {
   return `${prefix}_${primSeq}`
 }
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v))
+}
+
+/** 安全夹紧卡片自由拖动偏移，确保任何拖动都不会越出 16:9 安全版心 */
+function clampBoxOffset(
+  baseX: number,
+  baseY: number,
+  w: number,
+  h: number,
+  node: DiagramNode,
+  bounds?: { minX?: number; maxX?: number; minY?: number; maxY?: number },
+): { x: number; y: number; dx: number; dy: number } {
+  const minX = bounds?.minX ?? 0.24
+  const maxX = Math.max(minX, (bounds?.maxX ?? SLIDE_W - 0.24) - w)
+  const minY = bounds?.minY ?? 1.22
+  const maxY = Math.max(minY, (bounds?.maxY ?? CONTENT_BOTTOM) - h)
+  const x = clamp(baseX + (node.offsetX ?? 0), minX, maxX)
+  const y = clamp(baseY + (node.offsetY ?? 0), minY, maxY)
+  return { x, y, dx: x - baseX, dy: y - baseY }
+}
+
+/** 绘制安全非零长度线段（避免拖动重合产生零长度畸形箭头） */
+function addSafeLine(
+  primitives: VectorPrimitive[],
+  params: {
+    prefix: string
+    x1: number
+    y1: number
+    x2: number
+    y2: number
+    stroke: string
+    strokeWidth: number
+    dash?: 'solid' | 'dash'
+    arrowEnd?: boolean
+  },
+): void {
+  if (Math.hypot(params.x2 - params.x1, params.y2 - params.y1) < 0.01) return
+  primitives.push({
+    kind: 'line',
+    id: nextId(params.prefix),
+    x1: params.x1,
+    y1: params.y1,
+    x2: params.x2,
+    y2: params.y2,
+    stroke: params.stroke,
+    strokeWidth: params.strokeWidth,
+    dash: params.dash,
+    arrowEnd: params.arrowEnd,
+  })
+}
+
+/** 竖向总线 -> 卡片顶部的动态正交连接线（支持拖动触点自由调整横纵折点） */
+function addVerticalDropConnector(
+  primitives: VectorPrimitive[],
+  prefix: string,
+  busY: number,
+  jointX: number,
+  jointY: number,
+  attachX: number,
+  targetY: number,
+  stroke: string,
+  strokeWidth: number,
+  arrowEnd = false,
+): void {
+  const isStraight = Math.abs(jointX - attachX) <= 0.012
+  if (isStraight) {
+    addSafeLine(primitives, {
+      prefix,
+      x1: attachX,
+      y1: busY,
+      x2: attachX,
+      y2: targetY,
+      stroke,
+      strokeWidth,
+      arrowEnd,
+    })
+    return
+  }
+  addSafeLine(primitives, {
+    prefix: `${prefix}_a`,
+    x1: jointX,
+    y1: busY,
+    x2: jointX,
+    y2: jointY,
+    stroke,
+    strokeWidth,
+  })
+  addSafeLine(primitives, {
+    prefix: `${prefix}_b`,
+    x1: jointX,
+    y1: jointY,
+    x2: attachX,
+    y2: jointY,
+    stroke,
+    strokeWidth,
+  })
+  addSafeLine(primitives, {
+    prefix: `${prefix}_c`,
+    x1: attachX,
+    y1: jointY,
+    x2: attachX,
+    y2: targetY,
+    stroke,
+    strokeWidth,
+    arrowEnd,
+  })
+}
+
+/** 水平总线 -> 卡片左侧的动态正交连接线（支持拖动触点自由调整横纵折点） */
+function addHorizontalBranchConnector(
+  primitives: VectorPrimitive[],
+  prefix: string,
+  busX: number,
+  jointX: number,
+  jointY: number,
+  targetX: number,
+  attachY: number,
+  stroke: string,
+  strokeWidth: number,
+  arrowEnd = false,
+): void {
+  const isStraight = Math.abs(jointY - attachY) <= 0.012
+  if (isStraight) {
+    addSafeLine(primitives, {
+      prefix,
+      x1: busX,
+      y1: attachY,
+      x2: targetX,
+      y2: attachY,
+      stroke,
+      strokeWidth,
+      arrowEnd,
+    })
+    return
+  }
+  addSafeLine(primitives, {
+    prefix: `${prefix}_a`,
+    x1: busX,
+    y1: jointY,
+    x2: jointX,
+    y2: jointY,
+    stroke,
+    strokeWidth,
+  })
+  addSafeLine(primitives, {
+    prefix: `${prefix}_b`,
+    x1: jointX,
+    y1: jointY,
+    x2: jointX,
+    y2: attachY,
+    stroke,
+    strokeWidth,
+  })
+  addSafeLine(primitives, {
+    prefix: `${prefix}_c`,
+    x1: jointX,
+    y1: attachY,
+    x2: targetX,
+    y2: attachY,
+    stroke,
+    strokeWidth,
+    arrowEnd,
+  })
+}
+
+interface BoxRect {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/** 两张卡片之间的动态正交连接箭头（卡片拖位或触点拖位时自动绕边跟随，绝不穿卡） */
+function addBetweenBoxesConnector(
+  primitives: VectorPrimitive[],
+  params: {
+    prefix: string
+    from: BoxRect
+    to: BoxRect
+    anchorOffsetX?: number
+    anchorOffsetY?: number
+    preferAxis: 'h' | 'v'
+    stroke: string
+    strokeWidth: number
+    dash?: 'solid' | 'dash'
+    arrowEnd?: boolean
+  },
+): { hx: number; hy: number; labelX: number; labelY: number } {
+  const { from, to, prefix, stroke, strokeWidth, dash, arrowEnd = true } = params
+  const offX = params.anchorOffsetX ?? 0
+  const offY = params.anchorOffsetY ?? 0
+
+  const horizNormal = to.x >= from.x + from.w + 0.06
+  const horizReverse = from.x >= to.x + to.w + 0.06
+  const vertNormal = to.y >= from.y + from.h + 0.06
+  const vertReverse = from.y >= to.y + to.h + 0.06
+
+  const useHoriz =
+    params.preferAxis === 'h'
+      ? horizNormal || horizReverse
+      : !(vertNormal || vertReverse) && (horizNormal || horizReverse)
+
+  if (useHoriz && (horizNormal || horizReverse)) {
+    const x1 = horizNormal ? from.x + from.w + 0.03 : from.x - 0.03
+    const x2 = horizNormal ? to.x - 0.03 : to.x + to.w + 0.03
+    const minX = Math.min(x1, x2)
+    const maxX = Math.max(x1, x2)
+    const spanX = maxX - minX
+    const baseJx = (x1 + x2) / 2
+    const jx =
+      spanX >= 0.18
+        ? horizNormal
+          ? clamp(baseJx + offX, minX + 0.04, maxX - 0.09)
+          : clamp(baseJx + offX, minX + 0.09, maxX - 0.04)
+        : spanX > 0.08
+          ? clamp(baseJx + offX, minX + 0.03, maxX - 0.03)
+          : clamp(baseJx, 0.3, SLIDE_W - 0.3)
+
+    const baseJy = (from.y + from.h / 2 + to.y + to.h / 2) / 2
+    const jy = clamp(baseJy + offY, CONTENT_TOP + 0.08, CONTENT_BOTTOM - 0.08)
+    const startY = clamp(jy, from.y + 0.18, from.y + from.h - 0.18)
+    const endY = clamp(jy, to.y + 0.18, to.y + to.h - 0.18)
+
+    if (Math.abs(startY - endY) <= 0.014) {
+      addSafeLine(primitives, {
+        prefix,
+        x1,
+        y1: startY,
+        x2,
+        y2: endY,
+        stroke,
+        strokeWidth,
+        dash,
+        arrowEnd,
+      })
+    } else {
+      addSafeLine(primitives, { prefix: `${prefix}_a`, x1, y1: startY, x2: jx, y2: startY, stroke, strokeWidth, dash })
+      addSafeLine(primitives, { prefix: `${prefix}_b`, x1: jx, y1: startY, x2: jx, y2: endY, stroke, strokeWidth, dash })
+      addSafeLine(primitives, {
+        prefix: `${prefix}_c`,
+        x1: jx,
+        y1: endY,
+        x2,
+        y2: endY,
+        stroke,
+        strokeWidth,
+        dash,
+        arrowEnd,
+      })
+    }
+    const hy = (startY + endY) / 2
+    return { hx: jx, hy, labelX: jx, labelY: Math.min(startY, endY) - 0.28 }
+  }
+
+  if (vertNormal || vertReverse) {
+    // 竖向衔接（上->下 或 下->上）
+    const goingDown = vertNormal
+    const y1 = goingDown ? from.y + from.h + 0.02 : from.y - 0.02
+    const y2 = goingDown ? to.y - 0.03 : to.y + to.h + 0.03
+    const minY = Math.min(y1, y2)
+    const maxY = Math.max(y1, y2)
+    const spanY = maxY - minY
+    const baseJy = (y1 + y2) / 2
+    const jy =
+      spanY >= 0.18
+        ? goingDown
+          ? clamp(baseJy + offY, minY + 0.04, maxY - 0.09)
+          : clamp(baseJy + offY, minY + 0.09, maxY - 0.04)
+        : spanY > 0.08
+          ? clamp(baseJy + offY, minY + 0.03, maxY - 0.03)
+          : clamp(baseJy, CONTENT_TOP + 0.08, CONTENT_BOTTOM - 0.08)
+
+    const baseJx = (from.x + from.w / 2 + to.x + to.w / 2) / 2
+    const jx = clamp(baseJx + offX, 0.35, SLIDE_W - 0.35)
+    const startX = clamp(jx, from.x + 0.2, from.x + from.w - 0.2)
+    const endX = clamp(jx, to.x + 0.2, to.x + to.w - 0.2)
+
+    if (Math.abs(startX - endX) <= 0.014) {
+      addSafeLine(primitives, {
+        prefix,
+        x1: startX,
+        y1,
+        x2: endX,
+        y2,
+        stroke,
+        strokeWidth,
+        dash,
+        arrowEnd,
+      })
+    } else {
+      addSafeLine(primitives, { prefix: `${prefix}_a`, x1: startX, y1, x2: startX, y2: jy, stroke, strokeWidth, dash })
+      addSafeLine(primitives, { prefix: `${prefix}_b`, x1: startX, y1: jy, x2: endX, y2: jy, stroke, strokeWidth, dash })
+      addSafeLine(primitives, {
+        prefix: `${prefix}_c`,
+        x1: endX,
+        y1: jy,
+        x2: endX,
+        y2,
+        stroke,
+        strokeWidth,
+        dash,
+        arrowEnd,
+      })
+    }
+    const hx = (startX + endX) / 2
+    return { hx, hy: jy, labelX: hx, labelY: jy - 0.22 }
+  }
+
+  // 两张卡片被拖到紧贴/重叠时的兜底安全正交路径（垫在卡片之下，绝不产生反向畸形箭头）
+  const fromCx = from.x + from.w / 2
+  const fromCy = from.y + from.h / 2
+  const toCx = to.x + to.w / 2
+  const toCy = to.y + to.h / 2
+  const jx = clamp((fromCx + toCx) / 2 + offX, 0.35, SLIDE_W - 0.35)
+  const jy = clamp((fromCy + toCy) / 2 + offY, CONTENT_TOP + 0.08, CONTENT_BOTTOM - 0.08)
+  addSafeLine(primitives, { prefix: `${prefix}_ov_a`, x1: fromCx, y1: fromCy, x2: jx, y2: fromCy, stroke, strokeWidth, dash })
+  addSafeLine(primitives, { prefix: `${prefix}_ov_b`, x1: jx, y1: fromCy, x2: jx, y2: jy, stroke, strokeWidth, dash })
+  addSafeLine(primitives, { prefix: `${prefix}_ov_c`, x1: jx, y1: jy, x2: toCx, y2: jy, stroke, strokeWidth, dash })
+  addSafeLine(primitives, { prefix: `${prefix}_ov_d`, x1: toCx, y1: jy, x2: toCx, y2: toCy, stroke, strokeWidth, dash, arrowEnd })
+  return { hx: jx, hy: jy, labelX: jx, labelY: Math.max(CONTENT_TOP, jy - 0.24) }
+}
+
 /** 估算单个字符在指定字号(pt)下的安全英寸宽度 */
 export function estimateCharWidthIn(ch: string, fontSizePt: number): number {
   const code = ch.charCodeAt(0)
@@ -41,7 +365,7 @@ export function estimateCharWidthIn(ch: string, fontSizePt: number): number {
   if (ch === ' ' || ch === '\t') {
     return (fontSizePt * 0.34) / 72
   }
-  if (/[ilI1.,;:'"|!()\[\]{}]/.test(ch)) {
+  if (/[ilI1.,;:'"|!()[\]{}]/.test(ch)) {
     return (fontSizePt * 0.36) / 72
   }
   if (/[A-Z0-9MW%@#&+=]/.test(ch)) {
@@ -763,6 +1087,7 @@ function renderHeaderAndFooter(
 function layoutHierarchyTree(
   primitives: VectorPrimitive[],
   hitboxes: InteractiveHitbox[],
+  handles: DragHandle[],
   diagram: LessonDiagram,
   theme: AcademicTheme,
   opts: LayoutOptions,
@@ -825,11 +1150,41 @@ function layoutHierarchyTree(
       scale -= 0.05
     }
 
-    // 根引出水平线到总线
     const rootMidY = rootY + rootH / 2
-    primitives.push({
-      kind: 'line',
-      id: nextId('bus_root'),
+    const placed = nodes.map((node, idx) => {
+      const row = Math.floor(idx / cols)
+      const col = idx % cols
+      const baseCx = rightX + col * (cardW + gapX)
+      const baseCy = CONTENT_TOP + row * (cardH + gapY)
+      const pos = clampBoxOffset(baseCx, baseCy, cardW, cardH, node, {
+        minX: busX + 0.22,
+        maxX: SLIDE_W - 0.24,
+        minY: CONTENT_TOP,
+        maxY: CONTENT_BOTTOM,
+      })
+      return { node, row, col, x: pos.x, y: pos.y, w: cardW, h: cardH }
+    })
+
+    const col0Joints = placed
+      .filter((p) => p.col === 0)
+      .map((p) => {
+        const attachY = p.y + p.h / 2
+        const jointX = clamp(
+          (busX + p.x) / 2 + (p.node.anchorOffsetX ?? 0),
+          busX + 0.05,
+          Math.max(busX + 0.06, p.x - 0.12),
+        )
+        const jointY = clamp(
+          attachY + (p.node.anchorOffsetY ?? 0),
+          CONTENT_TOP + 0.1,
+          CONTENT_BOTTOM - 0.1,
+        )
+        return { p, attachY, jointX, jointY }
+      })
+
+    // 根引出水平线到总线
+    addSafeLine(primitives, {
+      prefix: 'bus_root',
       x1: rootX + rootW,
       y1: rootMidY,
       x2: busX,
@@ -838,66 +1193,84 @@ function layoutHierarchyTree(
       strokeWidth: 1.4,
     })
 
-    // 总线垂直跨度（首行到末行中点）
-    const firstMidY = CONTENT_TOP + cardH / 2
-    const lastMidY = CONTENT_TOP + (rows - 1) * (cardH + gapY) + cardH / 2
-    primitives.push({
-      kind: 'line',
-      id: nextId('bus_v'),
+    // 总线垂直跨度自动跟随所有首列连接触点纵坐标
+    const busYs = [rootMidY, ...col0Joints.map((j) => j.jointY)]
+    addSafeLine(primitives, {
+      prefix: 'bus_v',
       x1: busX,
-      y1: Math.min(firstMidY, rootMidY),
+      y1: Math.min(...busYs),
       x2: busX,
-      y2: Math.max(lastMidY, rootMidY),
+      y2: Math.max(...busYs),
       stroke: theme.connector,
       strokeWidth: 1.4,
     })
 
-    nodes.forEach((node, idx) => {
-      const row = Math.floor(idx / cols)
-      const col = idx % cols
-      const cx = rightX + col * (cardW + gapX)
-      const cy = CONTENT_TOP + row * (cardH + gapY)
-      const midY = cy + cardH / 2
+    // 渲染首列连接线与触点
+    for (const item of col0Joints) {
+      addHorizontalBranchConnector(
+        primitives,
+        'bus_branch',
+        busX,
+        item.jointX,
+        item.jointY,
+        item.p.x - 0.03,
+        item.attachY,
+        theme.connector,
+        1.3,
+        true,
+      )
+      handles.push({
+        id: `hdl_${item.p.node.id}`,
+        nodeId: item.p.node.id,
+        axis: 'xy',
+        x: item.jointX,
+        y: item.jointY,
+        color: getEmphasisAccent(item.p.node, theme).bar,
+        label: '拖动连接触点调整折线（双击复位）',
+      })
+    }
 
-      if (col === 0) {
-        primitives.push({
-          kind: 'line',
-          id: nextId('bus_branch'),
-          x1: busX,
-          y1: midY,
-          x2: cx - 0.03,
-          y2: midY,
+    // 渲染第二列与首列之间的动态虚线连接与触点
+    placed.forEach((p, idx) => {
+      if (p.col > 0 && idx > 0) {
+        const prev = placed[idx - 1]
+        const conn = addBetweenBoxesConnector(primitives, {
+          prefix: 'bus_col',
+          from: prev,
+          to: p,
+          anchorOffsetX: p.node.anchorOffsetX,
+          anchorOffsetY: p.node.anchorOffsetY,
+          preferAxis: 'h',
           stroke: theme.connector,
-          strokeWidth: 1.3,
-          arrowEnd: true,
-        })
-      } else {
-        // 同行相邻卡之间用虚线辅助衔接
-        primitives.push({
-          kind: 'line',
-          id: nextId('bus_col'),
-          x1: cx - gapX,
-          y1: midY,
-          x2: cx - 0.03,
-          y2: midY,
-          stroke: theme.connector,
-          strokeWidth: 1.1,
+          strokeWidth: 1.15,
           dash: 'dash',
           arrowEnd: true,
         })
+        handles.push({
+          id: `hdl_${p.node.id}`,
+          nodeId: p.node.id,
+          axis: 'xy',
+          x: conn.hx,
+          y: conn.hy,
+          color: getEmphasisAccent(p.node, theme).bar,
+          label: '拖动虚线衔接触点（双击复位）',
+        })
       }
+    })
 
+    // 最后渲染卡片保证连线干净垫在卡片下方
+    for (const p of placed) {
       renderAcademicCard(
         primitives,
         hitboxes,
-        node,
-        { x: cx, y: cy, w: cardW, h: cardH },
+        p.node,
+        { x: p.x, y: p.y, w: p.w, h: p.h },
         theme,
         opts,
         scale,
         { stripePosition: 'left' },
       )
-    })
+    }
 
     return scale
   }
@@ -956,9 +1329,8 @@ function layoutHierarchyTree(
 
   // 根向下连总线
   const rootMidX = SLIDE_W / 2
-  primitives.push({
-    kind: 'line',
-    id: nextId('tree_stem'),
+  addSafeLine(primitives, {
+    prefix: 'tree_stem',
     x1: rootMidX,
     y1: rootY + rootH,
     x2: rootMidX,
@@ -967,62 +1339,90 @@ function layoutHierarchyTree(
     strokeWidth: 1.5,
   })
 
-  // 第一行总线与卡片
-  const firstCenterX = MARGIN_X + topCardW / 2
-  const lastCenterX = MARGIN_X + (topRowCount - 1) * (topCardW + gapX) + topCardW / 2
-  if (topRowCount > 1) {
-    primitives.push({
-      kind: 'line',
-      id: nextId('tree_bus_1'),
-      x1: firstCenterX,
-      y1: busY,
-      x2: lastCenterX,
-      y2: busY,
-      stroke: theme.connector,
-      strokeWidth: 1.4,
-    })
-  }
-
-  for (let i = 0; i < topRowCount; i += 1) {
+  // 第一行位置与动态总线
+  const row1Items = Array.from({ length: topRowCount }, (_, i) => {
     const node = nodes[i]
-    const cx = MARGIN_X + i * (topCardW + gapX)
-    const midX = cx + topCardW / 2
-    primitives.push({
-      kind: 'line',
-      id: nextId('tree_drop_1'),
-      x1: midX,
-      y1: busY,
-      x2: midX,
-      y2: cardsTopY - 0.03,
-      stroke: theme.connector,
-      strokeWidth: 1.3,
-      arrowEnd: true,
+    const baseCx = MARGIN_X + i * (topCardW + gapX)
+    const pos = clampBoxOffset(baseCx, cardsTopY, topCardW, cardH, node, {
+      minX: 0.24,
+      maxX: SLIDE_W - 0.24,
+      minY: busY + 0.18,
+      maxY: CONTENT_BOTTOM,
     })
-    renderAcademicCard(
-      primitives,
-      hitboxes,
-      node,
-      { x: cx, y: cardsTopY, w: topCardW, h: cardH },
-      theme,
-      opts,
-      scale,
-      { stripePosition: 'top' },
+    const attachX = pos.x + topCardW / 2
+    const jointX = clamp(attachX + (node.anchorOffsetX ?? 0), 0.35, SLIDE_W - 0.35)
+    const jointY = clamp(
+      (busY + pos.y) / 2 + (node.anchorOffsetY ?? 0),
+      busY + 0.04,
+      Math.max(busY + 0.05, pos.y - 0.12),
     )
+    return { node, x: pos.x, y: pos.y, w: topCardW, h: cardH, attachX, jointX, jointY }
+  })
+
+  const row1Xs = [rootMidX, ...row1Items.map((it) => it.jointX)]
+  addSafeLine(primitives, {
+    prefix: 'tree_bus_1',
+    x1: Math.min(...row1Xs),
+    y1: busY,
+    x2: Math.max(...row1Xs),
+    y2: busY,
+    stroke: theme.connector,
+    strokeWidth: 1.4,
+  })
+
+  for (const it of row1Items) {
+    addVerticalDropConnector(
+      primitives,
+      'tree_drop_1',
+      busY,
+      it.jointX,
+      it.jointY,
+      it.attachX,
+      it.y - 0.03,
+      theme.connector,
+      1.3,
+      true,
+    )
+    handles.push({
+      id: `hdl_${it.node.id}`,
+      nodeId: it.node.id,
+      axis: 'xy',
+      x: it.jointX,
+      y: it.jointY,
+      color: getEmphasisAccent(it.node, theme).bar,
+      label: '拖动连接触点调整折线（双击复位）',
+    })
   }
 
-  // 第二行（如果 5~6 个节点）
+  // 若有第二行（5~6 节点），先绘制第二行总线与连线再渲染第一行卡片，避免中轴虚线压在第一行中卡文字上
+  let row2Items: typeof row1Items = []
   if (botRowCount > 0) {
     const botY = cardsTopY + cardH + gapY
     const botCardW = (CONTENT_W - gapX * (botRowCount - 1)) / botRowCount
     const midBusY = cardsTopY + cardH + gapY / 2
 
-    const botFirstX = MARGIN_X + botCardW / 2
-    const botLastX = MARGIN_X + (botRowCount - 1) * (botCardW + gapX) + botCardW / 2
+    row2Items = Array.from({ length: botRowCount }, (_, j) => {
+      const node = nodes[topRowCount + j]
+      const baseCx = MARGIN_X + j * (botCardW + gapX)
+      const pos = clampBoxOffset(baseCx, botY, botCardW, cardH, node, {
+        minX: 0.24,
+        maxX: SLIDE_W - 0.24,
+        minY: midBusY + 0.12,
+        maxY: CONTENT_BOTTOM,
+      })
+      const attachX = pos.x + botCardW / 2
+      const jointX = clamp(attachX + (node.anchorOffsetX ?? 0), 0.35, SLIDE_W - 0.35)
+      const jointY = clamp(
+        (midBusY + pos.y) / 2 + (node.anchorOffsetY ?? 0),
+        midBusY + 0.02,
+        Math.max(midBusY + 0.025, pos.y - 0.07),
+      )
+      return { node, x: pos.x, y: pos.y, w: botCardW, h: cardH, attachX, jointX, jointY }
+    })
 
-    // 从中央向下延伸至第二行总线
-    primitives.push({
-      kind: 'line',
-      id: nextId('tree_mid_stem'),
+    // 从中央向下延伸至第二行总线（干净垫在第一行卡片下方）
+    addSafeLine(primitives, {
+      prefix: 'tree_mid_stem',
       x1: rootMidX,
       y1: busY,
       x2: rootMidX,
@@ -1031,45 +1431,67 @@ function layoutHierarchyTree(
       strokeWidth: 1.1,
       dash: 'dash',
     })
-    if (botRowCount > 1) {
-      primitives.push({
-        kind: 'line',
-        id: nextId('tree_bus_2'),
-        x1: botFirstX,
-        y1: midBusY,
-        x2: botLastX,
-        y2: midBusY,
-        stroke: theme.connector,
-        strokeWidth: 1.3,
-      })
-    }
 
-    for (let j = 0; j < botRowCount; j += 1) {
-      const node = nodes[topRowCount + j]
-      const cx = MARGIN_X + j * (botCardW + gapX)
-      const midX = cx + botCardW / 2
-      primitives.push({
-        kind: 'line',
-        id: nextId('tree_drop_2'),
-        x1: midX,
-        y1: midBusY,
-        x2: midX,
-        y2: botY - 0.03,
-        stroke: theme.connector,
-        strokeWidth: 1.3,
-        arrowEnd: true,
-      })
-      renderAcademicCard(
+    const row2Xs = [rootMidX, ...row2Items.map((it) => it.jointX)]
+    addSafeLine(primitives, {
+      prefix: 'tree_bus_2',
+      x1: Math.min(...row2Xs),
+      y1: midBusY,
+      x2: Math.max(...row2Xs),
+      y2: midBusY,
+      stroke: theme.connector,
+      strokeWidth: 1.3,
+    })
+
+    for (const it of row2Items) {
+      addVerticalDropConnector(
         primitives,
-        hitboxes,
-        node,
-        { x: cx, y: botY, w: botCardW, h: cardH },
-        theme,
-        opts,
-        scale,
-        { stripePosition: 'top' },
+        'tree_drop_2',
+        midBusY,
+        it.jointX,
+        it.jointY,
+        it.attachX,
+        it.y - 0.03,
+        theme.connector,
+        1.3,
+        true,
       )
+      handles.push({
+        id: `hdl_${it.node.id}`,
+        nodeId: it.node.id,
+        axis: 'xy',
+        x: it.jointX,
+        y: it.jointY,
+        color: getEmphasisAccent(it.node, theme).bar,
+        label: '拖动连接触点调整折线（双击复位）',
+      })
     }
+  }
+
+  for (const it of row1Items) {
+    renderAcademicCard(
+      primitives,
+      hitboxes,
+      it.node,
+      { x: it.x, y: it.y, w: it.w, h: it.h },
+      theme,
+      opts,
+      scale,
+      { stripePosition: 'top' },
+    )
+  }
+
+  for (const it of row2Items) {
+    renderAcademicCard(
+      primitives,
+      hitboxes,
+      it.node,
+      { x: it.x, y: it.y, w: it.w, h: it.h },
+      theme,
+      opts,
+      scale,
+      { stripePosition: 'top' },
+    )
   }
 
   return scale
@@ -1079,6 +1501,7 @@ function layoutHierarchyTree(
 function layoutLogicFlow(
   primitives: VectorPrimitive[],
   hitboxes: InteractiveHitbox[],
+  handles: DragHandle[],
   diagram: LessonDiagram,
   theme: AcademicTheme,
   opts: LayoutOptions,
@@ -1096,6 +1519,8 @@ function layoutLogicFlow(
   const cardW1 = (CONTENT_W - arrowGap * (row1Count - 1)) / row1Count
   const cardH = twoRows ? (CONTENT_H - rowGap - 0.16) / 2 : Math.min(4.7, CONTENT_H - 0.4)
   const startY = twoRows ? CONTENT_TOP + 0.08 : CONTENT_TOP + (CONTENT_H - cardH) / 2
+  const row2Y = startY + cardH + rowGap
+  const cardW2 = row2Count > 0 ? (CONTENT_W - arrowGap * (row2Count - 1)) / row2Count : cardW1
 
   let scale = baseScale
   while (scale > 0.72) {
@@ -1104,154 +1529,152 @@ function layoutLogicFlow(
     scale -= 0.05
   }
 
-  // 第一行：左 -> 右
-  for (let i = 0; i < row1Count; i += 1) {
-    const node = nodes[i]
-    const cx = MARGIN_X + i * (cardW1 + arrowGap)
-    renderAcademicCard(
-      primitives,
-      hitboxes,
-      node,
-      { x: cx, y: startY, w: cardW1, h: cardH },
-      theme,
-      opts,
-      scale,
-      { indexNumber: i + 1, stripePosition: 'top' },
-    )
+  // 先计算全部卡片自由拖拽后的绝对位置
+  const placed = nodes.map((node, idx) => {
+    const isRow1 = idx < row1Count
+    const colIdx = isRow1 ? idx : idx - row1Count
+    const w = isRow1 ? cardW1 : cardW2
+    const baseCx = MARGIN_X + colIdx * (w + arrowGap)
+    const baseCy = isRow1 ? startY : row2Y
+    const pos = clampBoxOffset(baseCx, baseCy, w, cardH, node)
+    return { node, idx, row: isRow1 ? 0 : 1, x: pos.x, y: pos.y, w, h: cardH }
+  })
 
-    if (i < row1Count - 1) {
-      const midY = startY + cardH / 2
-      const x1 = cx + cardW1 + 0.04
-      const x2 = cx + cardW1 + arrowGap - 0.04
-      primitives.push({
-        kind: 'line',
-        id: nextId('flow_arr'),
-        x1,
-        y1: midY,
-        x2,
-        y2: midY,
+  // 先绘制动态连接箭头与可拖触点（垫在卡片之下）
+  for (let i = 0; i < placed.length - 1; i += 1) {
+    const prev = placed[i]
+    const curr = placed[i + 1]
+
+    if (prev.row === curr.row) {
+      const conn = addBetweenBoxesConnector(primitives, {
+        prefix: prev.row === 0 ? 'flow_arr' : 'flow_arr2',
+        from: prev,
+        to: curr,
+        anchorOffsetX: prev.node.anchorOffsetX,
+        anchorOffsetY: prev.node.anchorOffsetY,
+        preferAxis: 'h',
         stroke: theme.accent,
         strokeWidth: 1.8,
         arrowEnd: true,
       })
-      if (node.nextLabel) {
+      handles.push({
+        id: `hdl_${prev.node.id}`,
+        nodeId: prev.node.id,
+        axis: 'xy',
+        x: conn.hx,
+        y: conn.hy,
+        color: theme.accent,
+        label: '拖动箭头连接触点（双击复位）',
+      })
+      if (prev.node.nextLabel) {
+        const lblW = Math.max(arrowGap + 0.24, measureTextWidthIn(prev.node.nextLabel, 8 * scale) + 0.16)
+        const lx = clamp(conn.labelX - lblW / 2, 0.24, SLIDE_W - 0.24 - lblW)
+        const ly = clamp(conn.labelY, CONTENT_TOP, CONTENT_BOTTOM - 0.24)
         addText(primitives, {
-          x: x1 - 0.12,
-          y: midY - 0.28,
-          w: arrowGap + 0.16,
-          text: node.nextLabel,
+          x: lx,
+          y: ly,
+          w: lblW,
+          text: prev.node.nextLabel,
           fontSize: 8 * scale,
           bold: true,
           color: theme.accent,
           align: 'center',
-          nodeId: node.id,
-          fieldKey: `node.${node.id}.nextLabel`,
+          nodeId: prev.node.id,
+          fieldKey: `node.${prev.node.id}.nextLabel`,
           maxLines: 1,
         })
       }
+    } else {
+      // 上行末卡 -> 下行首卡的正交换行桥（支持拖触点上下移动折桥、左右移动连接词）
+      const lastTopMidX = prev.x + prev.w / 2
+      const firstBotMidX = curr.x + curr.w / 2
+      const gapTop = prev.y + prev.h + 0.08
+      const gapBot = curr.y - 0.14
+      const baseBridgeY = (prev.y + prev.h + curr.y) / 2
+      const bridgeY =
+        gapBot >= gapTop
+          ? clamp(baseBridgeY + (prev.node.anchorOffsetY ?? 0), gapTop, gapBot)
+          : clamp(baseBridgeY, CONTENT_TOP + 0.14, CONTENT_BOTTOM - 0.14)
+      const minBx = Math.min(lastTopMidX, firstBotMidX)
+      const maxBx = Math.max(lastTopMidX, firstBotMidX)
+      const bridgeMidX =
+        maxBx - minBx > 0.5
+          ? clamp((minBx + maxBx) / 2 + (prev.node.anchorOffsetX ?? 0), minBx + 0.2, maxBx - 0.2)
+          : clamp((minBx + maxBx) / 2 + (prev.node.anchorOffsetX ?? 0), 0.5, SLIDE_W - 0.5)
+
+      const bridgeStartY = bridgeY >= prev.y + prev.h / 2 ? prev.y + prev.h : prev.y
+      const bridgeEndY = bridgeY <= curr.y + curr.h / 2 ? curr.y - 0.03 : curr.y + curr.h + 0.03
+
+      addSafeLine(primitives, {
+        prefix: 'flow_turn_1',
+        x1: lastTopMidX,
+        y1: bridgeStartY,
+        x2: lastTopMidX,
+        y2: bridgeY,
+        stroke: theme.accent,
+        strokeWidth: 1.6,
+      })
+      addSafeLine(primitives, {
+        prefix: 'flow_turn_2',
+        x1: lastTopMidX,
+        y1: bridgeY,
+        x2: firstBotMidX,
+        y2: bridgeY,
+        stroke: theme.accent,
+        strokeWidth: 1.6,
+      })
+      addSafeLine(primitives, {
+        prefix: 'flow_turn_3',
+        x1: firstBotMidX,
+        y1: bridgeY,
+        x2: firstBotMidX,
+        y2: bridgeEndY,
+        stroke: theme.accent,
+        strokeWidth: 1.6,
+        arrowEnd: true,
+      })
+      let handleX = bridgeMidX
+      if (prev.node.nextLabel) {
+        const estBadgeW = Math.min(3.8, Math.max(0.68, measureTextWidthIn(prev.node.nextLabel, 8 * scale) + 0.34))
+        const badgeX = clamp(bridgeMidX - estBadgeW / 2, 0.24, SLIDE_W - 0.24 - estBadgeW)
+        addBadge(primitives, {
+          x: badgeX,
+          y: clamp(bridgeY - 0.12, CONTENT_TOP, CONTENT_BOTTOM - 0.3),
+          text: prev.node.nextLabel,
+          bg: theme.accentSoft,
+          color: theme.accent,
+          border: theme.accent,
+          fontSize: 8 * scale,
+          nodeId: prev.node.id,
+          fieldKey: `node.${prev.node.id}.nextLabel`,
+        })
+        // 触点错开连接词胶囊左侧，避免与点图改字热区重叠
+        handleX = clamp(badgeX - 0.16, 0.35, SLIDE_W - 0.35)
+      }
+      handles.push({
+        id: `hdl_${prev.node.id}`,
+        nodeId: prev.node.id,
+        axis: 'xy',
+        x: handleX,
+        y: bridgeY,
+        color: theme.accent,
+        label: '拖动调整换行连接桥位置（双击复位）',
+      })
     }
   }
 
-  // 第二行：S型衔接，或者干净阶梯折线指向下行首卡（采用干净下行左→右阅读习惯，便于中文阅读）
-  if (row2Count > 0) {
-    const row2Y = startY + cardH + rowGap
-    const cardW2 = (CONTENT_W - arrowGap * (row2Count - 1)) / row2Count
-    const prevLastNode = nodes[row1Count - 1]
-    const lastTopMidX = MARGIN_X + (row1Count - 1) * (cardW1 + arrowGap) + cardW1 / 2
-    const firstBotMidX = MARGIN_X + cardW2 / 2
-    const bridgeY = startY + cardH + rowGap / 2
-
-    // 正交三段连接：上行末卡底 -> 中间水平桥 -> 下行首卡顶
-    primitives.push({
-      kind: 'line',
-      id: nextId('flow_turn_1'),
-      x1: lastTopMidX,
-      y1: startY + cardH,
-      x2: lastTopMidX,
-      y2: bridgeY,
-      stroke: theme.accent,
-      strokeWidth: 1.6,
-    })
-    primitives.push({
-      kind: 'line',
-      id: nextId('flow_turn_2'),
-      x1: lastTopMidX,
-      y1: bridgeY,
-      x2: firstBotMidX,
-      y2: bridgeY,
-      stroke: theme.accent,
-      strokeWidth: 1.6,
-    })
-    primitives.push({
-      kind: 'line',
-      id: nextId('flow_turn_3'),
-      x1: firstBotMidX,
-      y1: bridgeY,
-      x2: firstBotMidX,
-      y2: row2Y - 0.03,
-      stroke: theme.accent,
-      strokeWidth: 1.6,
-      arrowEnd: true,
-    })
-    if (prevLastNode.nextLabel) {
-      addBadge(primitives, {
-        x: (lastTopMidX + firstBotMidX) / 2 - 0.65,
-        y: bridgeY - 0.12,
-        text: prevLastNode.nextLabel,
-        bg: theme.accentSoft,
-        color: theme.accent,
-        border: theme.accent,
-        fontSize: 8 * scale,
-        nodeId: prevLastNode.id,
-        fieldKey: `node.${prevLastNode.id}.nextLabel`,
-      })
-    }
-
-    for (let j = 0; j < row2Count; j += 1) {
-      const node = nodes[row1Count + j]
-      const cx = MARGIN_X + j * (cardW2 + arrowGap)
-      renderAcademicCard(
-        primitives,
-        hitboxes,
-        node,
-        { x: cx, y: row2Y, w: cardW2, h: cardH },
-        theme,
-        opts,
-        scale,
-        { indexNumber: row1Count + j + 1, stripePosition: 'top' },
-      )
-      if (j < row2Count - 1) {
-        const midY = row2Y + cardH / 2
-        const x1 = cx + cardW2 + 0.04
-        const x2 = cx + cardW2 + arrowGap - 0.04
-        primitives.push({
-          kind: 'line',
-          id: nextId('flow_arr2'),
-          x1,
-          y1: midY,
-          x2,
-          y2: midY,
-          stroke: theme.accent,
-          strokeWidth: 1.8,
-          arrowEnd: true,
-        })
-        if (node.nextLabel) {
-          addText(primitives, {
-            x: x1 - 0.12,
-            y: midY - 0.28,
-            w: arrowGap + 0.16,
-            text: node.nextLabel,
-            fontSize: 8 * scale,
-            bold: true,
-            color: theme.accent,
-            align: 'center',
-            nodeId: node.id,
-            fieldKey: `node.${node.id}.nextLabel`,
-            maxLines: 1,
-          })
-        }
-      }
-    }
+  // 再绘制全部卡片
+  for (const p of placed) {
+    renderAcademicCard(
+      primitives,
+      hitboxes,
+      p.node,
+      { x: p.x, y: p.y, w: p.w, h: p.h },
+      theme,
+      opts,
+      scale,
+      { indexNumber: p.idx + 1, stripePosition: 'top' },
+    )
   }
 
   return scale
@@ -1274,7 +1697,7 @@ function layoutCompareMatrix(
   opts: LayoutOptions,
   baseScale: number,
 ): number {
-  const nodes = diagram.nodes.slice(0, 5)
+  const nodes = diagram.nodes.slice(0, 6)
   if (nodes.length === 0) return baseScale
 
   // 检测是否适合结构化行列矩阵
@@ -1297,7 +1720,7 @@ function layoutCompareMatrix(
         (_, i) => `核心维度 0${i + 1}`,
       )
 
-  const dimColW = 1.68
+  const dimColW = nodes.length >= 6 ? 1.48 : 1.68
   const colGap = 0.08
   const dataW = CONTENT_W - dimColW - colGap
   const colW = (dataW - colGap * (nodes.length - 1)) / nodes.length
@@ -1308,8 +1731,8 @@ function layoutCompareMatrix(
   const rowCount = rowLabels.length
   const rowH = bodyH / Math.max(1, rowCount)
 
-  let scale = baseScale
-  while (scale > 0.75) {
+  let scale = Math.min(baseScale, nodes.length >= 6 ? 0.86 : 1.0)
+  while (scale > 0.72) {
     const minRowNeed = 0.65 * scale
     if (rowH >= minRowNeed) break
     scale -= 0.05
@@ -1341,28 +1764,40 @@ function layoutCompareMatrix(
     valign: 'middle',
   })
 
+  // 计算各列位置（支持安全横向/纵向微调）
+  const colFullH = CONTENT_BOTTOM - CONTENT_TOP - 0.08
+  const colPositions = nodes.map((node, cIdx) => {
+    const baseCx = MARGIN_X + dimColW + colGap + cIdx * (colW + colGap)
+    return clampBoxOffset(baseCx, CONTENT_TOP, colW, colFullH, node, {
+      minX: MARGIN_X + dimColW + 0.04,
+      maxX: SLIDE_W - 0.24,
+      minY: CONTENT_TOP,
+      maxY: CONTENT_BOTTOM,
+    })
+  })
+
   // 各对比对象列头
   nodes.forEach((node, cIdx) => {
     const emp = getEmphasisAccent(node, theme)
-    const cx = MARGIN_X + dimColW + colGap + cIdx * (colW + colGap)
+    const { x: cx, y: colTopY } = colPositions[cIdx]
     const masked = isNodeMasked(node, opts)
 
     hitboxes.push({
       nodeId: node.id,
       x: cx,
-      y: CONTENT_TOP,
+      y: colTopY,
       w: colW,
-      h: CONTENT_BOTTOM - CONTENT_TOP - 0.08,
+      h: colFullH,
       masked,
     })
 
-      const isAccentCol = emp.hasCustomColor || node.emphasis !== 'normal'
+    const isAccentCol = emp.hasCustomColor || node.emphasis !== 'normal'
     primitives.push({
       kind: 'rect',
       id: nextId('mtx_col_hdr'),
       nodeId: node.id,
       x: cx,
-      y: CONTENT_TOP,
+      y: colTopY,
       w: colW,
       h: headerH,
       radius: 0.06,
@@ -1376,7 +1811,7 @@ function layoutCompareMatrix(
 
     addText(primitives, {
       x: cx + 0.12,
-      y: CONTENT_TOP + 0.1,
+      y: colTopY + 0.1,
       w: colW - 0.24,
       text: node.title,
       fontSize: 12.5 * scale,
@@ -1396,7 +1831,7 @@ function layoutCompareMatrix(
     if (sub) {
       addText(primitives, {
         x: cx + 0.12,
-        y: CONTENT_TOP + 0.46,
+        y: colTopY + 0.46,
         w: colW - 0.24,
         text: sub,
         fontSize: 8.8 * scale,
@@ -1444,7 +1879,8 @@ function layoutCompareMatrix(
 
     // 各列数据单元
     nodes.forEach((node, cIdx) => {
-      const cx = MARGIN_X + dimColW + colGap + cIdx * (colW + colGap)
+      const { x: cx, dy: colDy } = colPositions[cIdx]
+      const cellY = ry + colDy
 
       let cellText = '—'
       let cellPointIdx = rIdx
@@ -1469,7 +1905,7 @@ function layoutCompareMatrix(
         nodeId: node.id,
         fieldKey: cellFieldKey,
         x: cx,
-        y: ry + 0.02,
+        y: cellY + 0.02,
         w: colW,
         h: rowH - 0.06,
         radius: 0.05,
@@ -1488,7 +1924,7 @@ function layoutCompareMatrix(
           maskKey: `${node.id}::${cellSlot}`,
           fieldKey: cellFieldKey,
           x: cx + 0.08,
-          y: ry + 0.1,
+          y: cellY + 0.1,
           w: colW - 0.16,
           h: Math.max(0.32, rowH - 0.22),
           radius: 0.04,
@@ -1497,7 +1933,7 @@ function layoutCompareMatrix(
       } else {
         addText(primitives, {
           x: cx + 0.14,
-          y: ry + 0.08,
+          y: cellY + 0.08,
           w: colW - 0.28,
           h: rowH - 0.18,
           text: cellText,
@@ -1520,6 +1956,7 @@ function layoutCompareMatrix(
 function layoutTimelineEvo(
   primitives: VectorPrimitive[],
   hitboxes: InteractiveHitbox[],
+  handles: DragHandle[],
   diagram: LessonDiagram,
   theme: AcademicTheme,
   opts: LayoutOptions,
@@ -1556,35 +1993,81 @@ function layoutTimelineEvo(
     scale -= 0.05
   }
 
-  nodes.forEach((node, idx) => {
-    const emp = getEmphasisAccent(node, theme)
-    const centerX = MARGIN_X + 0.2 + stepX * (idx + 0.5)
+  const placed = nodes.map((node, idx) => {
+    const baseCenterX = MARGIN_X + 0.2 + stepX * (idx + 0.5)
     const isTop = idx % 2 === 0
+    const baseCx = clamp(baseCenterX - cardW / 2, MARGIN_X, SLIDE_W - MARGIN_X - cardW)
+    const baseCy = isTop ? CONTENT_TOP + 0.04 : axisY + 0.44
+    const pos = clampBoxOffset(baseCx, baseCy, cardW, cardH, node)
+    const defaultAttachOffset = clamp(baseCenterX - baseCx, 0.2, cardW - 0.2)
+    const jointX = clamp(
+      baseCenterX + (node.anchorOffsetX ?? 0),
+      MARGIN_X + 0.2,
+      SLIDE_W - MARGIN_X - 0.34,
+    )
+    return { node, idx, x: pos.x, y: pos.y, jointX, defaultAttachOffset }
+  })
 
-    // 卡片水平边界夹紧，确保绝不超出左右页边距
-    const rawX = centerX - cardW / 2
-    const cx = Math.max(MARGIN_X, Math.min(SLIDE_W - MARGIN_X - cardW, rawX))
-    const cy = isTop ? CONTENT_TOP + 0.04 : axisY + 0.44
+  // 先绘制引导连线、主轴圆点与年代胶囊
+  for (const item of placed) {
+    const { node, idx, x: cx, y: cy, jointX, defaultAttachOffset } = item
+    const emp = getEmphasisAccent(node, theme)
+    const isAboveAxis = cy + cardH / 2 <= axisY
+    const cardAttachX = clamp(cx + defaultAttachOffset, cx + 0.2, cx + cardW - 0.2)
+    const cardEdgeY = isAboveAxis ? cy + cardH : cy
 
-    // 垂直引导线
-    primitives.push({
-      kind: 'line',
-      id: nextId('tl_stem'),
-      x1: centerX,
-      y1: isTop ? cy + cardH : axisY,
-      x2: centerX,
-      y2: isTop ? axisY : cy,
-      stroke: emp.bar,
-      strokeWidth: 1.3,
-      dash: 'dash',
-    })
+    // 动态引导虚线（卡片横移或拖动时间轴圆点时自动正交折线跟随）
+    if (Math.abs(cardAttachX - jointX) <= 0.015) {
+      addSafeLine(primitives, {
+        prefix: 'tl_stem',
+        x1: jointX,
+        y1: cardEdgeY,
+        x2: jointX,
+        y2: axisY,
+        stroke: emp.bar,
+        strokeWidth: 1.35,
+        dash: 'dash',
+      })
+    } else {
+      const midY = (cardEdgeY + axisY) / 2
+      addSafeLine(primitives, {
+        prefix: 'tl_stem_a',
+        x1: cardAttachX,
+        y1: cardEdgeY,
+        x2: cardAttachX,
+        y2: midY,
+        stroke: emp.bar,
+        strokeWidth: 1.35,
+        dash: 'dash',
+      })
+      addSafeLine(primitives, {
+        prefix: 'tl_stem_b',
+        x1: cardAttachX,
+        y1: midY,
+        x2: jointX,
+        y2: midY,
+        stroke: emp.bar,
+        strokeWidth: 1.35,
+        dash: 'dash',
+      })
+      addSafeLine(primitives, {
+        prefix: 'tl_stem_c',
+        x1: jointX,
+        y1: midY,
+        x2: jointX,
+        y2: axisY,
+        stroke: emp.bar,
+        strokeWidth: 1.35,
+        dash: 'dash',
+      })
+    }
 
-    // 主轴圆点
+    // 主轴可拖动里程碑圆点
     primitives.push({
       kind: 'circle',
       id: nextId('tl_dot_outer'),
       nodeId: node.id,
-      cx: centerX,
+      cx: jointX,
       cy: axisY,
       r: 0.11,
       fill: theme.bg,
@@ -1595,18 +2078,29 @@ function layoutTimelineEvo(
       kind: 'circle',
       id: nextId('tl_dot_inner'),
       nodeId: node.id,
-      cx: centerX,
+      cx: jointX,
       cy: axisY,
       r: 0.048,
       fill: emp.bar,
     })
 
-    // 年代/阶段胶囊（放在轴另一侧紧贴圆点）
+    handles.push({
+      id: `hdl_${node.id}`,
+      nodeId: node.id,
+      axis: 'x',
+      x: jointX,
+      y: axisY,
+      color: emp.bar,
+      label: '左右拖动时间轴里程碑触点（双击复位）',
+      alwaysVisible: true,
+    })
+
+    // 年代/阶段胶囊（跟随里程碑触点沿轴移动，留足与里程碑触点热区的安全间距）
     const stageText = node.stageLabel || `阶段 0${idx + 1}`
     const pillW = Math.min(1.6, Math.max(0.92, measureTextWidthIn(stageText, 8.8 * scale) + 0.26))
-    const pillY = isTop ? axisY + 0.16 : axisY - 0.41
+    const pillY = isAboveAxis ? axisY + 0.18 : axisY - 0.44
     addBadge(primitives, {
-      x: Math.max(MARGIN_X, Math.min(SLIDE_W - MARGIN_X - pillW, centerX - pillW / 2)),
+      x: clamp(jointX - pillW / 2, MARGIN_X, SLIDE_W - MARGIN_X - pillW),
       y: pillY,
       text: stageText,
       bg: emp.bar,
@@ -1615,18 +2109,20 @@ function layoutTimelineEvo(
       nodeId: node.id,
       fieldKey: `node.${node.id}.stageLabel`,
     })
+  }
 
+  for (const item of placed) {
     renderAcademicCard(
       primitives,
       hitboxes,
-      node,
-      { x: cx, y: cy, w: cardW, h: cardH },
+      item.node,
+      { x: item.x, y: item.y, w: cardW, h: cardH },
       theme,
       opts,
       scale,
       { stripePosition: 'top' },
     )
-  })
+  }
 
   return scale
 }
@@ -1635,6 +2131,7 @@ function layoutTimelineEvo(
 function layoutBoardStructure(
   primitives: VectorPrimitive[],
   hitboxes: InteractiveHitbox[],
+  handles: DragHandle[],
   diagram: LessonDiagram,
   theme: AcademicTheme,
   opts: LayoutOptions,
@@ -1703,8 +2200,8 @@ function layoutBoardStructure(
 
   const cols = nodes.length >= 4 ? 2 : 1
   const rows = Math.ceil(nodes.length / cols)
-  const cGapX = 0.18
-  const cGapY = cols === 1 ? 0.24 : 0.18
+  const cGapX = cols === 2 ? 0.24 : 0.18
+  const cGapY = cols === 1 ? 0.24 : 0.2
   const cardW = (innerW - cGapX * (cols - 1)) / cols
   const cardH = (innerH - cGapY * (rows - 1)) / Math.max(1, rows)
 
@@ -1715,38 +2212,110 @@ function layoutBoardStructure(
     scale -= 0.05
   }
 
-  nodes.forEach((node, idx) => {
+  const placed = nodes.map((node, idx) => {
     const r = Math.floor(idx / cols)
     const c = idx % cols
-    const cx = innerX + c * (cardW + cGapX)
-    const cy = innerTop + r * (cardH + cGapY)
+    const baseCx = innerX + c * (cardW + cGapX)
+    const baseCy = innerTop + r * (cardH + cGapY)
+    const pos = clampBoxOffset(baseCx, baseCy, cardW, cardH, node, {
+      minX: MARGIN_X + 0.08,
+      maxX: MARGIN_X + leftW - 0.08,
+      minY: innerTop - 0.04,
+      maxY: CONTENT_BOTTOM - 0.08,
+    })
+    return { node, idx, x: pos.x, y: pos.y, w: cardW, h: cardH }
+  })
 
-    renderAcademicCard(
-      primitives,
-      hitboxes,
-      node,
-      { x: cx, y: cy, w: cardW, h: cardH },
-      theme,
-      opts,
-      scale,
-      { indexNumber: idx + 1, stripePosition: 'left' },
-    )
-
-    if (cols === 1 && idx < nodes.length - 1) {
-      const midX = cx + cardW / 2
-      primitives.push({
-        kind: 'line',
-        id: nextId('board_arr'),
-        x1: midX,
-        y1: cy + cardH + 0.02,
-        x2: midX,
-        y2: cy + cardH + cGapY - 0.03,
+  // 卡片间动态递进箭头 + 可拖触点（单列竖向递进；双列行内横向递进 + 末行单卡竖向衔接）
+  if (cols === 1) {
+    for (let idx = 0; idx < placed.length - 1; idx += 1) {
+      const prev = placed[idx]
+      const curr = placed[idx + 1]
+      const conn = addBetweenBoxesConnector(primitives, {
+        prefix: 'board_arr',
+        from: prev,
+        to: curr,
+        anchorOffsetX: prev.node.anchorOffsetX,
+        anchorOffsetY: prev.node.anchorOffsetY,
+        preferAxis: 'v',
         stroke: theme.connector,
         strokeWidth: 1.5,
         arrowEnd: true,
       })
+      handles.push({
+        id: `hdl_${prev.node.id}`,
+        nodeId: prev.node.id,
+        axis: 'xy',
+        x: conn.hx,
+        y: conn.hy,
+        color: theme.connector,
+        label: '拖动板书箭头的连接触点（双击复位）',
+      })
     }
-  })
+  } else {
+    for (let idx = 0; idx < placed.length; idx += 2) {
+      if (idx + 1 < placed.length) {
+        const leftCard = placed[idx]
+        const rightCard = placed[idx + 1]
+        const conn = addBetweenBoxesConnector(primitives, {
+          prefix: 'board_arr_h',
+          from: leftCard,
+          to: rightCard,
+          anchorOffsetX: leftCard.node.anchorOffsetX,
+          anchorOffsetY: leftCard.node.anchorOffsetY,
+          preferAxis: 'h',
+          stroke: theme.connector,
+          strokeWidth: 1.4,
+          arrowEnd: true,
+        })
+        handles.push({
+          id: `hdl_${leftCard.node.id}`,
+          nodeId: leftCard.node.id,
+          axis: 'xy',
+          x: conn.hx,
+          y: conn.hy,
+          color: theme.connector,
+          label: '拖动板书箭头的连接触点（双击复位）',
+        })
+      } else if (idx >= 2) {
+        const upperCard = placed[idx - 2]
+        const loneCard = placed[idx]
+        const conn = addBetweenBoxesConnector(primitives, {
+          prefix: 'board_arr_v',
+          from: upperCard,
+          to: loneCard,
+          anchorOffsetX: loneCard.node.anchorOffsetX,
+          anchorOffsetY: loneCard.node.anchorOffsetY,
+          preferAxis: 'v',
+          stroke: theme.connector,
+          strokeWidth: 1.4,
+          arrowEnd: true,
+        })
+        handles.push({
+          id: `hdl_${loneCard.node.id}`,
+          nodeId: loneCard.node.id,
+          axis: 'xy',
+          x: conn.hx,
+          y: conn.hy,
+          color: theme.connector,
+          label: '拖动板书箭头的连接触点（双击复位）',
+        })
+      }
+    }
+  }
+
+  for (const p of placed) {
+    renderAcademicCard(
+      primitives,
+      hitboxes,
+      p.node,
+      { x: p.x, y: p.y, w: p.w, h: p.h },
+      theme,
+      opts,
+      scale,
+      { indexNumber: p.idx + 1, stripePosition: 'left' },
+    )
+  }
 
   // 右侧副板书卡片
   const sideX = rightX + 0.16
@@ -1953,12 +2522,13 @@ function getReasoningPalette(node: DiagramNode, theme: AcademicTheme): Reasoning
 function layoutReasoningTree(
   primitives: VectorPrimitive[],
   hitboxes: InteractiveHitbox[],
+  handles: DragHandle[],
   diagram: LessonDiagram,
   theme: AcademicTheme,
   opts: LayoutOptions,
   baseScale: number,
 ): number {
-  const branches = diagram.nodes.slice(0, 5)
+  const branches = diagram.nodes.slice(0, 6)
   if (branches.length === 0) return baseScale
 
   // 外部素雅画板容器框（还原参考图简洁白/微底外框质感）
@@ -1975,7 +2545,7 @@ function layoutReasoningTree(
     strokeWidth: 0.85,
   })
 
-  const padX = 0.45
+  const padX = branches.length >= 6 ? 0.28 : 0.45
   const padTop = 0.24
   const padBot = 0.28
   const innerW = CONTENT_W - padX * 2
@@ -2062,21 +2632,65 @@ function layoutReasoningTree(
   })
 
   // 计算分支列几何（2 列时聚拢居中，像 XMind 原图一样舒展不拉太长！）
-  const maxColW = n === 2 ? 4.35 : n === 3 ? 3.55 : n === 4 ? 2.72 : 2.18
-  const colGap = n === 2 ? 0.92 : n === 3 ? 0.42 : 0.26
+  const maxColW = n === 2 ? 4.35 : n === 3 ? 3.55 : n === 4 ? 2.72 : n === 5 ? 2.18 : 1.84
+  const colGap = n === 2 ? 0.92 : n === 3 ? 0.42 : n === 4 ? 0.26 : 0.18
   const colW = Math.min(maxColW, (innerW - colGap * (n - 1)) / n)
   const totalColsW = colW * n + colGap * (n - 1)
   const startColsX = (SLIDE_W - totalColsW) / 2
 
   const busY = rootY + rootH + 0.22
-  const branchTopY = busY + 0.22
-  const branchAvailH = CONTENT_TOP + CONTENT_H - padBot - branchTopY
+  const baseBranchTopY = busY + 0.24
+  const branchAvailH = CONTENT_TOP + CONTENT_H - padBot - baseBranchTopY
 
-  // 顶部正交 T 型分叉总线
+  // 自适应缩放字号与胶囊高度
+  const stepGap = maxDepth >= 5 ? 0.22 : 0.32
+  const idealBoxH = (branchAvailH - stepGap * (maxDepth - 1)) / maxDepth
+  const boxH = Math.min(0.84, Math.max(0.54, idealBoxH))
+  const scale = Math.min(baseScale, n >= 6 ? 0.78 : n >= 5 ? 0.84 : n >= 4 ? 0.88 : maxDepth >= 5 ? 0.9 : 1.0)
+
+  // 先计算各分支自由拖拽后的位置与连接触点，以便动态伸缩水平总总线
+  const placedBranches = branchSteps.map((branch, colIdx) => {
+    const { node, intermediates } = branch
+    const totalBoxes = 2 + intermediates.length
+    const localGap =
+      totalBoxes > 1
+        ? Math.min(0.42, (branchAvailH - boxH * totalBoxes) / (totalBoxes - 1))
+        : 0
+    const branchTotalH = boxH * totalBoxes + localGap * (totalBoxes - 1)
+    const baseCx = startColsX + colIdx * (colW + colGap)
+    const pos = clampBoxOffset(baseCx, baseBranchTopY, colW, branchTotalH, node, {
+      minX: MARGIN_X + 0.14,
+      maxX: SLIDE_W - MARGIN_X - 0.14,
+      minY: busY + 0.14,
+      maxY: CONTENT_TOP + CONTENT_H - 0.12,
+    })
+    const centerX = pos.x + colW / 2
+    const jointX = clamp(
+      centerX + (node.anchorOffsetX ?? 0),
+      MARGIN_X + 0.25,
+      SLIDE_W - MARGIN_X - 0.25,
+    )
+    const jointY = clamp(
+      (busY + pos.y) / 2 + (node.anchorOffsetY ?? 0),
+      busY + 0.04,
+      Math.max(busY + 0.05, pos.y - 0.05),
+    )
+    return {
+      branch,
+      cx: pos.x,
+      topY: pos.y,
+      centerX,
+      localGap,
+      branchTotalH,
+      jointX,
+      jointY,
+    }
+  })
+
+  // 顶部正交 T 型分叉总线（随卡片或触点移动自动动态延长/缩短）
   const rootMidX = SLIDE_W / 2
-  primitives.push({
-    kind: 'line',
-    id: nextId('rt_stem'),
+  addSafeLine(primitives, {
+    prefix: 'rt_stem',
     x1: rootMidX,
     y1: rootY + rootH,
     x2: rootMidX,
@@ -2084,58 +2698,54 @@ function layoutReasoningTree(
     stroke: connectorColor,
     strokeWidth: 1.8,
   })
-  if (n > 1) {
-    const firstCx = startColsX + colW / 2
-    const lastCx = startColsX + (n - 1) * (colW + colGap) + colW / 2
-    primitives.push({
-      kind: 'line',
-      id: nextId('rt_bus'),
-      x1: firstCx,
-      y1: busY,
-      x2: lastCx,
-      y2: busY,
-      stroke: connectorColor,
-      strokeWidth: 1.8,
+  const busXs = [rootMidX, ...placedBranches.map((b) => b.jointX)]
+  addSafeLine(primitives, {
+    prefix: 'rt_bus',
+    x1: Math.min(...busXs),
+    y1: busY,
+    x2: Math.max(...busXs),
+    y2: busY,
+    stroke: connectorColor,
+    strokeWidth: 1.8,
+  })
+
+  // 先绘制全部分支动态正交入线与可拖触点，再渲染各分支步骤框（确保连线始终干净垫在卡片下方）
+  for (const pb of placedBranches) {
+    const { branch, topY, centerX, jointX, jointY } = pb
+    const { node } = branch
+    const pal = getReasoningPalette(node, theme)
+    addVerticalDropConnector(
+      primitives,
+      'rt_drop',
+      busY,
+      jointX,
+      jointY,
+      centerX,
+      topY,
+      connectorColor,
+      1.8,
+    )
+    handles.push({
+      id: `hdl_${node.id}`,
+      nodeId: node.id,
+      axis: 'xy',
+      x: jointX,
+      y: jointY,
+      color: pal.headBorder,
+      label: '拖动分支连接触点调整折线（双击复位）',
     })
   }
 
-  // 自适应缩放字号与胶囊高度
-  const stepGap = maxDepth >= 5 ? 0.22 : 0.32
-  const idealBoxH = (branchAvailH - stepGap * (maxDepth - 1)) / maxDepth
-  const boxH = Math.min(0.84, Math.max(0.54, idealBoxH))
-  const scale = Math.min(baseScale, n >= 4 ? 0.88 : maxDepth >= 5 ? 0.9 : 1.0)
-
-  branchSteps.forEach((branch, colIdx) => {
+  for (const pb of placedBranches) {
+    const { branch, cx, topY, centerX, localGap, branchTotalH } = pb
     const { node, head, intermediates, conclusion, conclusionKey, conclusionSlot } = branch
     const pal = getReasoningPalette(node, theme)
-    const cx = startColsX + colIdx * (colW + colGap)
-    const centerX = cx + colW / 2
     const masked = isNodeMasked(node, opts)
 
-    // 分支垂直入线
-    primitives.push({
-      kind: 'line',
-      id: nextId('rt_drop'),
-      x1: centerX,
-      y1: busY,
-      x2: centerX,
-      y2: branchTopY,
-      stroke: connectorColor,
-      strokeWidth: 1.8,
-    })
-
-    // 计算当前分支每一步的纵坐标（底部终局结论对齐最底部，视觉工整）
-    const totalBoxes = 2 + intermediates.length
-    const localGap =
-      totalBoxes > 1
-        ? Math.min(0.42, (branchAvailH - boxH * totalBoxes) / (totalBoxes - 1))
-        : 0
-
-    const branchTotalH = boxH * totalBoxes + localGap * (totalBoxes - 1)
     hitboxes.push({
       nodeId: node.id,
       x: cx,
-      y: branchTopY,
+      y: topY,
       w: colW,
       h: branchTotalH,
       masked,
@@ -2156,14 +2766,13 @@ function layoutReasoningTree(
       },
       isMaskedBox = false,
     ) => {
-      const y = branchTopY + stepIdx * (boxH + localGap)
+      const y = topY + stepIdx * (boxH + localGap)
 
       // 与上一步的垂直中心连接线
       if (stepIdx > 0) {
-        const prevBottom = branchTopY + (stepIdx - 1) * (boxH + localGap) + boxH
-        primitives.push({
-          kind: 'line',
-          id: nextId('rt_vlink'),
+        const prevBottom = topY + (stepIdx - 1) * (boxH + localGap) + boxH
+        addSafeLine(primitives, {
+          prefix: 'rt_vlink',
           x1: centerX,
           y1: prevBottom,
           x2: centerX,
@@ -2272,7 +2881,7 @@ function layoutReasoningTree(
       },
       isSlotMasked(node, conclusionSlot, opts, true),
     )
-  })
+  }
 
   return scale
 }
@@ -2281,6 +2890,7 @@ function layoutReasoningTree(
 function layoutXmindRight(
   primitives: VectorPrimitive[],
   hitboxes: InteractiveHitbox[],
+  handles: DragHandle[],
   diagram: LessonDiagram,
   theme: AcademicTheme,
   opts: LayoutOptions,
@@ -2347,16 +2957,16 @@ function layoutXmindRight(
   const scale = Math.min(baseScale, leafH < 0.34 ? 0.84 : leafH < 0.42 ? 0.92 : 1.0)
 
   const bus1X = rootX + rootW + 0.32
-  const midX = bus1X + 0.3
+  const midX = bus1X + 0.32
   const midW = 2.52
   const bus2X = midX + midW + 0.28
   const leafX = bus2X + 0.28
   const leafW = SLIDE_W - MARGIN_X - leafX
+  const branchSpanW = SLIDE_W - MARGIN_X - midX
 
   // 根连一级总线
-  primitives.push({
-    kind: 'line',
-    id: nextId('xr_root_stem'),
+  addSafeLine(primitives, {
+    prefix: 'xr_root_stem',
     x1: rootX + rootW,
     y1: rootMidY,
     x2: bus1X,
@@ -2365,41 +2975,99 @@ function layoutXmindRight(
     strokeWidth: 1.6,
   })
 
-  // 计算每条分支纵向占据高度并居中分配
+  // 计算每条分支纵向占据高度并居中分配，同时应用自由拖拽偏移与触点偏移
   const heights = branchItems.map(
     (b) => Math.max(0.56, b.items.length * leafH + Math.max(0, b.items.length - 1) * leafGap),
   )
   const sumH = heights.reduce((a, b) => a + b, 0) + branchGap * (nodes.length - 1)
-  let curY = CONTENT_TOP + Math.max(0, (CONTENT_H - sumH) / 2)
-  const branchCenters: number[] = []
+  let baseCurY = CONTENT_TOP + Math.max(0, (CONTENT_H - sumH) / 2)
 
-  branchItems.forEach((b, bIdx) => {
-    const { node, items } = b
-    const pal = getReasoningPalette(node, theme)
+  const placedBranches = branchItems.map((b, bIdx) => {
     const bh = heights[bIdx]
-    const bMidY = curY + bh / 2
-    branchCenters.push(bMidY)
+    const pos = clampBoxOffset(midX, baseCurY, branchSpanW, bh, b.node, {
+      minX: bus1X + 0.16,
+      maxX: SLIDE_W - 0.24,
+      minY: CONTENT_TOP,
+      maxY: CONTENT_BOTTOM,
+    })
+    baseCurY += bh + branchGap
+    const bMidX = pos.x
+    const bTopY = pos.y
+    const bMidY = bTopY + bh / 2
+    const dx = bMidX - midX
+    const jointX = clamp(
+      (bus1X + bMidX) / 2 + (b.node.anchorOffsetX ?? 0),
+      bus1X + 0.04,
+      Math.max(bus1X + 0.05, bMidX - 0.04),
+    )
+    const jointY = clamp(
+      bMidY + (b.node.anchorOffsetY ?? 0),
+      CONTENT_TOP + 0.12,
+      CONTENT_BOTTOM - 0.12,
+    )
+    return {
+      ...b,
+      bh,
+      bMidX,
+      bTopY,
+      bMidY,
+      bBus2X: bus2X + dx,
+      bLeafX: leafX + dx,
+      jointX,
+      jointY,
+    }
+  })
+
+  // 一级竖向主总线（动态跟随所有一级连接触点纵坐标）
+  const bus1Ys = [rootMidY, ...placedBranches.map((pb) => pb.jointY)]
+  addSafeLine(primitives, {
+    prefix: 'xr_b1_bus',
+    x1: bus1X,
+    y1: Math.min(...bus1Ys),
+    x2: bus1X,
+    y2: Math.max(...bus1Ys),
+    stroke: connColor,
+    strokeWidth: 1.6,
+  })
+
+  // 先绘制全部一级分支动态正交进线与触点，再绘制胶囊与叶子（连线始终垫在卡片之下）
+  for (const pb of placedBranches) {
+    const { node, bMidX, bMidY, jointX, jointY } = pb
+    const pal = getReasoningPalette(node, theme)
+    addHorizontalBranchConnector(
+      primitives,
+      'xr_b1_in',
+      bus1X,
+      jointX,
+      jointY,
+      bMidX,
+      bMidY,
+      pal.headBorder,
+      1.5,
+    )
+    handles.push({
+      id: `hdl_${node.id}`,
+      nodeId: node.id,
+      axis: 'xy',
+      x: jointX,
+      y: jointY,
+      color: pal.headBorder,
+      label: '拖动一级分支连接触点（双击复位）',
+    })
+  }
+
+  for (const pb of placedBranches) {
+    const { node, items, bh, bMidX, bTopY, bMidY, bBus2X, bLeafX } = pb
+    const pal = getReasoningPalette(node, theme)
     const masked = isNodeMasked(node, opts)
 
     hitboxes.push({
       nodeId: node.id,
-      x: midX,
-      y: curY,
-      w: SLIDE_W - MARGIN_X - midX,
+      x: bMidX,
+      y: bTopY,
+      w: branchSpanW,
       h: bh,
       masked,
-    })
-
-    // 一级分支水平进线
-    primitives.push({
-      kind: 'line',
-      id: nextId('xr_b1_in'),
-      x1: bus1X,
-      y1: bMidY,
-      x2: midX,
-      y2: bMidY,
-      stroke: pal.headBorder,
-      strokeWidth: 1.5,
     })
 
     // 一级分支胶囊框
@@ -2410,7 +3078,7 @@ function layoutXmindRight(
       id: nextId('xr_b1_box'),
       nodeId: node.id,
       fieldKey: `node.${node.id}.title`,
-      x: midX,
+      x: bMidX,
       y: boxY,
       w: midW,
       h: boxH,
@@ -2420,7 +3088,7 @@ function layoutXmindRight(
       strokeWidth: 1.4,
     })
     addText(primitives, {
-      x: midX + 0.12,
+      x: bMidX + 0.12,
       y: boxY + 0.03,
       w: midW - 0.24,
       h: boxH - 0.06,
@@ -2436,12 +3104,11 @@ function layoutXmindRight(
     })
 
     // 一级分支引出二级总线
-    primitives.push({
-      kind: 'line',
-      id: nextId('xr_b2_stem'),
-      x1: midX + midW,
+    addSafeLine(primitives, {
+      prefix: 'xr_b2_stem',
+      x1: bMidX + midW,
       y1: bMidY,
-      x2: bus2X,
+      x2: bBus2X,
       y2: bMidY,
       stroke: pal.headBorder,
       strokeWidth: 1.3,
@@ -2449,12 +3116,11 @@ function layoutXmindRight(
 
     const wholeMasked = isWholeCardMasked(node, opts)
     if (wholeMasked) {
-      primitives.push({
-        kind: 'line',
-        id: nextId('xr_mask_line'),
-        x1: bus2X,
+      addSafeLine(primitives, {
+        prefix: 'xr_mask_line',
+        x1: bBus2X,
         y1: bMidY,
-        x2: leafX,
+        x2: bLeafX,
         y2: bMidY,
         stroke: pal.headBorder,
         strokeWidth: 1.2,
@@ -2465,23 +3131,22 @@ function layoutXmindRight(
         id: nextId('xr_mask'),
         nodeId: node.id,
         maskKey: `${node.id}::all`,
-        x: leafX,
-        y: curY,
+        x: bLeafX,
+        y: bTopY,
         w: leafW,
         h: bh,
         radius: 0.08,
         label: '课堂挖空 · 点击揭示右侧逻辑分支',
       })
     } else {
-      const firstLeafMidY = curY + leafH / 2
-      const lastLeafMidY = curY + (items.length - 1) * (leafH + leafGap) + leafH / 2
+      const firstLeafMidY = bTopY + leafH / 2
+      const lastLeafMidY = bTopY + (items.length - 1) * (leafH + leafGap) + leafH / 2
       if (items.length > 1) {
-        primitives.push({
-          kind: 'line',
-          id: nextId('xr_b2_bus'),
-          x1: bus2X,
+        addSafeLine(primitives, {
+          prefix: 'xr_b2_bus',
+          x1: bBus2X,
           y1: Math.min(firstLeafMidY, bMidY),
-          x2: bus2X,
+          x2: bBus2X,
           y2: Math.max(lastLeafMidY, bMidY),
           stroke: pal.headBorder,
           strokeWidth: 1.2,
@@ -2489,14 +3154,13 @@ function layoutXmindRight(
       }
 
       items.forEach((leaf, lIdx) => {
-        const ly = curY + lIdx * (leafH + leafGap)
+        const ly = bTopY + lIdx * (leafH + leafGap)
         const lMidY = ly + leafH / 2
-        primitives.push({
-          kind: 'line',
-          id: nextId('xr_leaf_in'),
-          x1: bus2X,
+        addSafeLine(primitives, {
+          prefix: 'xr_leaf_in',
+          x1: bBus2X,
           y1: lMidY,
-          x2: leafX,
+          x2: bLeafX,
           y2: lMidY,
           stroke: pal.headBorder,
           strokeWidth: 1.15,
@@ -2509,7 +3173,7 @@ function layoutXmindRight(
             nodeId: node.id,
             maskKey: `${node.id}::${leaf.slot}`,
             fieldKey: leaf.fieldKey,
-            x: leafX,
+            x: bLeafX,
             y: ly,
             w: leafW,
             h: leafH,
@@ -2524,7 +3188,7 @@ function layoutXmindRight(
           id: nextId('xr_leaf_box'),
           nodeId: node.id,
           fieldKey: leaf.fieldKey,
-          x: leafX,
+          x: bLeafX,
           y: ly,
           w: leafW,
           h: leafH,
@@ -2534,7 +3198,7 @@ function layoutXmindRight(
           strokeWidth: leaf.isFinal ? 0 : 0.75,
         })
         addText(primitives, {
-          x: leafX + 0.14,
+          x: bLeafX + 0.14,
           y: ly + 0.02,
           w: leafW - 0.28,
           h: leafH - 0.04,
@@ -2551,22 +3215,6 @@ function layoutXmindRight(
         })
       })
     }
-
-    curY += bh + branchGap
-  })
-
-  // 一级竖向主总线
-  if (branchCenters.length > 0) {
-    primitives.push({
-      kind: 'line',
-      id: nextId('xr_b1_bus'),
-      x1: bus1X,
-      y1: Math.min(rootMidY, branchCenters[0]),
-      x2: bus1X,
-      y2: Math.max(rootMidY, branchCenters[branchCenters.length - 1]),
-      stroke: connColor,
-      strokeWidth: 1.6,
-    })
   }
 
   return scale
@@ -2576,12 +3224,13 @@ function layoutXmindRight(
 function layoutXmindOrg(
   primitives: VectorPrimitive[],
   hitboxes: InteractiveHitbox[],
+  handles: DragHandle[],
   diagram: LessonDiagram,
   theme: AcademicTheme,
   opts: LayoutOptions,
   baseScale: number,
 ): number {
-  const nodes = diagram.nodes.slice(0, 5)
+  const nodes = diagram.nodes.slice(0, 6)
   if (nodes.length === 0) return baseScale
 
   const rootText = diagram.rootConcept || diagram.title
@@ -2617,17 +3266,75 @@ function layoutXmindOrg(
   })
 
   const busY = rootY + rootH + 0.22
-  const headY = busY + 0.22
+  const baseHeadY = busY + 0.24
   const headH = 0.62
-  const colGap = 0.24
+  const colGap = nodes.length >= 6 ? 0.16 : 0.24
   const colW = (CONTENT_W - colGap * (nodes.length - 1)) / nodes.length
-  const scale = Math.min(baseScale, nodes.length >= 5 ? 0.85 : nodes.length === 4 ? 0.92 : 1.0)
+  const scale = Math.min(
+    baseScale,
+    nodes.length >= 6 ? 0.78 : nodes.length >= 5 ? 0.85 : nodes.length === 4 ? 0.92 : 1.0,
+  )
 
-  // 主干与水平分叉线
+  const childrenGapTop = 0.22
+  const baseChildrenTopY = baseHeadY + headH + childrenGapTop
+  const childrenAvailH = CONTENT_BOTTOM - baseChildrenTopY - 0.06
+  const cGap = 0.14
+
+  // 先计算每列自由拖拽后的边界与连接触点，以便动态伸缩水平总总线
+  const placedCols = nodes.map((node, idx) => {
+    const children: Array<{ text: string; fieldKey: string; slot: string; isFinal?: boolean; isFormula?: boolean }> = []
+    if (node.formula) children.push({ text: node.formula, fieldKey: `node.${node.id}.formula`, slot: 'formula', isFormula: true })
+    node.points.slice(0, 4).forEach((pt, pIdx) => {
+      children.push({ text: pt, fieldKey: `node.${node.id}.point.${pIdx}`, slot: `point.${pIdx}` })
+    })
+    if (node.conclusion?.trim()) {
+      children.push({ text: node.conclusion.trim(), fieldKey: `node.${node.id}.conclusion`, slot: 'conclusion', isFinal: true })
+    }
+
+    const wholeMasked = isWholeCardMasked(node, opts)
+    const itemH =
+      children.length > 0
+        ? Math.min(0.95, (childrenAvailH - cGap * (children.length - 1)) / children.length)
+        : 0
+    const colFullH = wholeMasked
+      ? headH + childrenGapTop + Math.min(2.2, childrenAvailH)
+      : children.length > 0
+        ? headH + childrenGapTop + children.length * itemH + (children.length - 1) * cGap
+        : headH
+
+    const baseCx = MARGIN_X + idx * (colW + colGap)
+    const pos = clampBoxOffset(baseCx, baseHeadY, colW, colFullH, node, {
+      minX: 0.24,
+      maxX: SLIDE_W - 0.24,
+      minY: busY + 0.14,
+      maxY: CONTENT_BOTTOM - 0.04,
+    })
+    const midX = pos.x + colW / 2
+    const jointX = clamp(midX + (node.anchorOffsetX ?? 0), 0.35, SLIDE_W - 0.35)
+    const jointY = clamp(
+      (busY + pos.y) / 2 + (node.anchorOffsetY ?? 0),
+      busY + 0.04,
+      Math.max(busY + 0.05, pos.y - 0.05),
+    )
+
+    return {
+      node,
+      children,
+      wholeMasked,
+      itemH,
+      colFullH,
+      cx: pos.x,
+      headY: pos.y,
+      midX,
+      jointX,
+      jointY,
+    }
+  })
+
+  // 主干与动态水平分叉总线
   const rootMidX = SLIDE_W / 2
-  primitives.push({
-    kind: 'line',
-    id: nextId('org_stem'),
+  addSafeLine(primitives, {
+    prefix: 'org_stem',
     x1: rootMidX,
     y1: rootY + rootH,
     x2: rootMidX,
@@ -2635,26 +3342,46 @@ function layoutXmindOrg(
     stroke: theme.connector,
     strokeWidth: 1.6,
   })
-  if (nodes.length > 1) {
-    primitives.push({
-      kind: 'line',
-      id: nextId('org_bus'),
-      x1: MARGIN_X + colW / 2,
-      y1: busY,
-      x2: MARGIN_X + (nodes.length - 1) * (colW + colGap) + colW / 2,
-      y2: busY,
-      stroke: theme.connector,
-      strokeWidth: 1.6,
+  const busXs = [rootMidX, ...placedCols.map((c) => c.jointX)]
+  addSafeLine(primitives, {
+    prefix: 'org_bus',
+    x1: Math.min(...busXs),
+    y1: busY,
+    x2: Math.max(...busXs),
+    y2: busY,
+    stroke: theme.connector,
+    strokeWidth: 1.6,
+  })
+
+  // 先绘制全部动态正交入线与触点，再渲染各列组织头与缩进子树
+  for (const col of placedCols) {
+    const { node, headY, midX, jointX, jointY } = col
+    const pal = getReasoningPalette(node, theme)
+    addVerticalDropConnector(
+      primitives,
+      'org_drop',
+      busY,
+      jointX,
+      jointY,
+      midX,
+      headY,
+      theme.connector,
+      1.5,
+    )
+    handles.push({
+      id: `hdl_${node.id}`,
+      nodeId: node.id,
+      axis: 'xy',
+      x: jointX,
+      y: jointY,
+      color: pal.headBorder,
+      label: '拖动组织分支连接触点（双击复位）',
     })
   }
 
-  const childrenTopY = headY + headH + 0.22
-  const childrenAvailH = CONTENT_BOTTOM - childrenTopY - 0.06
-
-  nodes.forEach((node, idx) => {
+  for (const col of placedCols) {
+    const { node, children, wholeMasked, itemH, colFullH, cx, headY } = col
     const pal = getReasoningPalette(node, theme)
-    const cx = MARGIN_X + idx * (colW + colGap)
-    const midX = cx + colW / 2
     const masked = isNodeMasked(node, opts)
 
     hitboxes.push({
@@ -2662,20 +3389,8 @@ function layoutXmindOrg(
       x: cx,
       y: headY,
       w: colW,
-      h: CONTENT_BOTTOM - headY - 0.06,
+      h: colFullH,
       masked,
-    })
-
-    // 垂直落入分支头
-    primitives.push({
-      kind: 'line',
-      id: nextId('org_drop'),
-      x1: midX,
-      y1: busY,
-      x2: midX,
-      y2: headY,
-      stroke: theme.connector,
-      strokeWidth: 1.5,
     })
 
     // 一级分支头（实心/描边语义框）
@@ -2709,24 +3424,14 @@ function layoutXmindOrg(
       maxLines: 2,
     })
 
-    // 二级树形缩进子项（支持单条精确挖空）
-    const children: Array<{ text: string; fieldKey: string; slot: string; isFinal?: boolean; isFormula?: boolean }> = []
-    if (node.formula) children.push({ text: node.formula, fieldKey: `node.${node.id}.formula`, slot: 'formula', isFormula: true })
-    node.points.slice(0, 4).forEach((pt, pIdx) => {
-      children.push({ text: pt, fieldKey: `node.${node.id}.point.${pIdx}`, slot: `point.${pIdx}` })
-    })
-    if (node.conclusion?.trim()) {
-      children.push({ text: node.conclusion.trim(), fieldKey: `node.${node.id}.conclusion`, slot: 'conclusion', isFinal: true })
-    }
-
+    const childrenTopY = headY + headH + childrenGapTop
     const trunkX = cx + 0.16
     const itemX = trunkX + 0.2
     const itemW = colW - 0.36
 
-    if (isWholeCardMasked(node, opts)) {
-      primitives.push({
-        kind: 'line',
-        id: nextId('org_m_stem'),
+    if (wholeMasked) {
+      addSafeLine(primitives, {
+        prefix: 'org_m_stem',
         x1: trunkX,
         y1: headY + headH,
         x2: trunkX,
@@ -2747,18 +3452,15 @@ function layoutXmindOrg(
         radius: 0.08,
         label: '点击揭示树形要点',
       })
-      return
+      continue
     }
 
-    if (children.length === 0) return
-    const cGap = 0.14
-    const itemH = Math.min(0.95, (childrenAvailH - cGap * (children.length - 1)) / children.length)
+    if (children.length === 0) continue
     const lastCenterY = childrenTopY + (children.length - 1) * (itemH + cGap) + itemH / 2
 
     // 左侧垂直树形主干线
-    primitives.push({
-      kind: 'line',
-      id: nextId('org_trunk'),
+    addSafeLine(primitives, {
+      prefix: 'org_trunk',
       x1: trunkX,
       y1: headY + headH,
       x2: trunkX,
@@ -2772,9 +3474,8 @@ function layoutXmindOrg(
       const iMidY = iy + itemH / 2
 
       // 横向树枝短连线
-      primitives.push({
-        kind: 'line',
-        id: nextId('org_twig'),
+      addSafeLine(primitives, {
+        prefix: 'org_twig',
         x1: trunkX,
         y1: iMidY,
         x2: itemX,
@@ -2832,7 +3533,7 @@ function layoutXmindOrg(
         maxLines: Math.max(1, Math.floor((itemH - 0.08) / lineHeightIn(9.8 * scale, 1.26))),
       })
     })
-  })
+  }
 
   return scale
 }
@@ -2841,6 +3542,7 @@ function layoutXmindOrg(
 function layoutFishbone(
   primitives: VectorPrimitive[],
   hitboxes: InteractiveHitbox[],
+  handles: DragHandle[],
   diagram: LessonDiagram,
   theme: AcademicTheme,
   opts: LayoutOptions,
@@ -2926,7 +3628,7 @@ function layoutFishbone(
     maxLines: 4,
   })
 
-  // 上下交替排列鱼骨归因卡片（支持自由拖动卡片位置，鱼骨斜刺动态跟随！）
+  // 上下交替排列鱼骨归因卡片（支持自由拖动卡片位置 + 拖动脊柱交点触点，鱼骨斜刺动态跟随！）
   const topNodes = nodes.filter((_, i) => i % 2 === 0)
   const botNodes = nodes.filter((_, i) => i % 2 === 1)
   const boneAreaW = headX - (MARGIN_X + 0.3) - 0.32
@@ -2942,7 +3644,9 @@ function layoutFishbone(
     scale -= 0.05
   }
 
-  const drawRow = (rowNodes: DiagramNode[], isTop: boolean) => {
+  const placedFishNodes: Array<{ node: DiagramNode; cx: number; cy: number }> = []
+
+  const placeRow = (rowNodes: DiagramNode[], isTop: boolean) => {
     const offsetX = isTop ? 0 : Math.min(0.32, boneAreaW * 0.04)
     const rowSpan = rowNodes.length * cardW + Math.max(0, rowNodes.length - 1) * colGap
     const startX = MARGIN_X + 0.3 + offsetX + Math.max(0, (boneAreaW - offsetX - rowSpan) / 2)
@@ -2951,20 +3655,22 @@ function layoutFishbone(
     rowNodes.forEach((node, idx) => {
       const emp = getEmphasisAccent(node, theme)
       const baseCx = startX + idx * (cardW + colGap)
-      const cx = Math.max(0.24, Math.min(SLIDE_W - cardW - 0.24, baseCx + (node.offsetX ?? 0)))
-      const cy = Math.max(1.22, Math.min(CONTENT_BOTTOM - cardH, baseCy + (node.offsetY ?? 0)))
+      const pos = clampBoxOffset(baseCx, baseCy, cardW, cardH, node)
+      const cx = pos.x
+      const cy = pos.y
 
       const cardMidY = cy + cardH / 2
       const aboveSpine = cardMidY <= spineY
-      const cardAttachX = Math.max(MARGIN_X + 0.35, Math.min(headX - 0.45, cx + cardW * 0.62))
-      const spineAttachX = Math.max(tailX + 0.18, Math.min(headX - 0.2, cardAttachX + 0.34))
+      const cardAttachX = clamp(cx + cardW * 0.62, cx + 0.2, cx + cardW - 0.2)
+      const cardAttachY = aboveSpine ? cy + cardH : cy
+      const baseSpineX = clamp(cardAttachX + 0.34, tailX + 0.2, headX - 0.2)
+      const spineAttachX = clamp(baseSpineX + (node.anchorOffsetX ?? 0), tailX + 0.18, headX - 0.18)
 
-      // 经典斜向鱼骨支线（动态连接拖动后的归因卡与主脊柱）
-      primitives.push({
-        kind: 'line',
-        id: nextId('fb_rib'),
+      // 经典斜向鱼骨支线（动态连接拖动后的归因卡与可拖动主脊柱交点）
+      addSafeLine(primitives, {
+        prefix: 'fb_rib',
         x1: cardAttachX,
-        y1: aboveSpine ? cy + cardH : cy,
+        y1: cardAttachY,
         x2: spineAttachX,
         y2: spineY,
         stroke: emp.bar,
@@ -2975,25 +3681,41 @@ function layoutFishbone(
         id: nextId('fb_joint'),
         cx: spineAttachX,
         cy: spineY,
-        r: 0.068,
+        r: 0.072,
         fill: emp.bar,
       })
 
-      renderAcademicCard(
-        primitives,
-        hitboxes,
-        node,
-        { x: cx, y: cy, w: cardW, h: cardH },
-        theme,
-        opts,
-        scale,
-        { stripePosition: 'top' },
-      )
+      handles.push({
+        id: `hdl_${node.id}`,
+        nodeId: node.id,
+        axis: 'x',
+        x: spineAttachX,
+        y: spineY,
+        color: emp.bar,
+        label: '沿脊柱左右拖动鱼骨交点触点（双击复位）',
+        alwaysVisible: true,
+      })
+
+      placedFishNodes.push({ node, cx, cy })
     })
   }
 
-  drawRow(topNodes, true)
-  drawRow(botNodes, false)
+  placeRow(topNodes, true)
+  placeRow(botNodes, false)
+
+  // 所有鱼骨斜刺与交点先于卡片绘制，确保拖动交错时连线始终垫在卡片之下
+  for (const item of placedFishNodes) {
+    renderAcademicCard(
+      primitives,
+      hitboxes,
+      item.node,
+      { x: item.cx, y: item.cy, w: cardW, h: cardH },
+      theme,
+      opts,
+      scale,
+      { stripePosition: 'top' },
+    )
+  }
 
   return scale
 }
@@ -3020,6 +3742,7 @@ export function buildVectorScene(
   const theme = ACADEMIC_THEMES[opts.themeId]
   const primitives: VectorPrimitive[] = []
   const hitboxes: InteractiveHitbox[] = []
+  const handles: DragHandle[] = []
   const baseScale = opts.fontScale ?? 1.0
 
   renderHeaderAndFooter(primitives, diagram, meta, theme, LAYOUT_NAMES[opts.layout])
@@ -3027,74 +3750,61 @@ export function buildVectorScene(
   let finalScale = baseScale
   switch (opts.layout) {
     case 'hierarchy_tree':
-      finalScale = layoutHierarchyTree(primitives, hitboxes, diagram, theme, opts, baseScale)
+      finalScale = layoutHierarchyTree(primitives, hitboxes, handles, diagram, theme, opts, baseScale)
       break
     case 'reasoning_tree':
-      finalScale = layoutReasoningTree(primitives, hitboxes, diagram, theme, opts, baseScale)
+      finalScale = layoutReasoningTree(primitives, hitboxes, handles, diagram, theme, opts, baseScale)
       break
     case 'xmind_right':
-      finalScale = layoutXmindRight(primitives, hitboxes, diagram, theme, opts, baseScale)
+      finalScale = layoutXmindRight(primitives, hitboxes, handles, diagram, theme, opts, baseScale)
       break
     case 'xmind_org':
-      finalScale = layoutXmindOrg(primitives, hitboxes, diagram, theme, opts, baseScale)
+      finalScale = layoutXmindOrg(primitives, hitboxes, handles, diagram, theme, opts, baseScale)
       break
     case 'fishbone':
-      finalScale = layoutFishbone(primitives, hitboxes, diagram, theme, opts, baseScale)
+      finalScale = layoutFishbone(primitives, hitboxes, handles, diagram, theme, opts, baseScale)
       break
     case 'logic_flow':
-      finalScale = layoutLogicFlow(primitives, hitboxes, diagram, theme, opts, baseScale)
+      finalScale = layoutLogicFlow(primitives, hitboxes, handles, diagram, theme, opts, baseScale)
       break
     case 'compare_matrix':
       finalScale = layoutCompareMatrix(primitives, hitboxes, diagram, theme, opts, baseScale)
       break
     case 'timeline_evo':
-      finalScale = layoutTimelineEvo(primitives, hitboxes, diagram, theme, opts, baseScale)
+      finalScale = layoutTimelineEvo(primitives, hitboxes, handles, diagram, theme, opts, baseScale)
       break
     case 'board_layout':
-      finalScale = layoutBoardStructure(primitives, hitboxes, diagram, theme, opts, baseScale)
+      finalScale = layoutBoardStructure(primitives, hitboxes, handles, diagram, theme, opts, baseScale)
       break
   }
 
-  // 通用自由拖拽偏移应用（fishbone 已在内部实现动态连线追踪，其余 8 图型在此安全夹紧平移）
-  if (opts.layout !== 'fishbone') {
-    const offsetMap = new Map<string, { dx: number; dy: number }>()
-    for (const node of diagram.nodes) {
-      if ((node.offsetX && Math.abs(node.offsetX) > 0.005) || (node.offsetY && Math.abs(node.offsetY) > 0.005)) {
-        const hb = hitboxes.find((h) => h.nodeId === node.id)
-        if (!hb) continue
-        const minDx = 0.2 - hb.x
-        const maxDx = SLIDE_W - 0.2 - (hb.x + hb.w)
-        const minDy = 1.2 - hb.y
-        const maxDy = CONTENT_BOTTOM - (hb.y + hb.h)
-        const dx = Math.max(minDx, Math.min(maxDx, node.offsetX ?? 0))
-        const dy = Math.max(minDy, Math.min(maxDy, node.offsetY ?? 0))
-        offsetMap.set(node.id, { dx, dy })
-        hb.x += dx
-        hb.y += dy
-      }
-    }
-    if (offsetMap.size > 0) {
-      for (const p of primitives) {
-        if ('nodeId' in p && p.nodeId) {
-          const off = offsetMap.get(p.nodeId)
-          if (!off) continue
-          if (p.kind === 'rect' || p.kind === 'text' || p.kind === 'mask') {
-            p.x += off.dx
-            p.y += off.dy
-          } else if (p.kind === 'circle') {
-            p.cx += off.dx
-            p.cy += off.dy
-          }
-        }
-      }
-    }
-  }
-
-  // 边界自检（确保 0 越界）
+  // 边界自检（涵盖矩形、文本、遮罩、连线与圆点，确保 0 越界）
   let outOfBoundsCount = 0
   for (const p of primitives) {
     if (p.kind === 'rect' || p.kind === 'text' || p.kind === 'mask') {
       if (p.x < -0.02 || p.y < -0.02 || p.x + p.w > SLIDE_W + 0.05 || p.y + p.h > SLIDE_H + 0.05) {
+        outOfBoundsCount += 1
+      }
+    } else if (p.kind === 'line') {
+      if (
+        p.x1 < -0.02 ||
+        p.x2 < -0.02 ||
+        p.y1 < -0.02 ||
+        p.y2 < -0.02 ||
+        p.x1 > SLIDE_W + 0.05 ||
+        p.x2 > SLIDE_W + 0.05 ||
+        p.y1 > SLIDE_H + 0.05 ||
+        p.y2 > SLIDE_H + 0.05
+      ) {
+        outOfBoundsCount += 1
+      }
+    } else if (p.kind === 'circle') {
+      if (
+        p.cx - p.r < -0.02 ||
+        p.cy - p.r < -0.02 ||
+        p.cx + p.r > SLIDE_W + 0.05 ||
+        p.cy + p.r > SLIDE_H + 0.05
+      ) {
         outOfBoundsCount += 1
       }
     }
@@ -3108,6 +3818,7 @@ export function buildVectorScene(
     themeId: opts.themeId,
     primitives,
     hitboxes,
+    handles,
     metrics: {
       scaleFactor: Number(finalScale.toFixed(2)),
       nodeCount: diagram.nodes.length,
