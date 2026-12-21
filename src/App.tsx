@@ -89,6 +89,7 @@ export function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     lesson.diagram.nodes[0]?.id ?? null,
   )
+  const [editingFieldKey, setEditingFieldKey] = useState<string | null>(null)
 
   // AI 与菜单状态
   const [aiConfig, setAiConfig] = useState<AIConfig>(() => loadAIConfig())
@@ -676,6 +677,7 @@ export function App() {
                 <VectorCanvas
                   scene={scene}
                   selectedNodeId={selectedNodeId}
+                  activeFieldKey={editingFieldKey}
                   onSelectNode={(id) => setSelectedNodeId(id)}
                   onToggleRevealMask={handleToggleReveal}
                 />
@@ -709,6 +711,7 @@ export function App() {
               diagram={lesson.diagram}
               selectedNodeId={selectedNodeId}
               onSelectNode={setSelectedNodeId}
+              onFocusField={setEditingFieldKey}
               onUpdateDiagram={handleUpdateDiagram}
             />
           </div>

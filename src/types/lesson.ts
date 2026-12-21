@@ -106,6 +106,7 @@ export interface RectPrimitive {
   kind: 'rect'
   id: string
   nodeId?: string
+  fieldKey?: string
   x: number
   y: number
   w: number
@@ -135,6 +136,7 @@ export interface TextPrimitive {
   kind: 'text'
   id: string
   nodeId?: string
+  fieldKey?: string
   x: number
   y: number
   w: number
@@ -167,6 +169,7 @@ export interface MaskOverlayPrimitive {
   kind: 'mask'
   id: string
   nodeId: string
+  fieldKey?: string
   x: number
   y: number
   w: number

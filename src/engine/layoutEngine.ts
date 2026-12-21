@@ -139,6 +139,7 @@ function addText(
     valign?: 'top' | 'middle' | 'bottom'
     lineSpacing?: number
     nodeId?: string
+    fieldKey?: string
     maxLines?: number
   },
 ): number {
@@ -158,6 +159,7 @@ function addText(
     kind: 'text',
     id: nextId('txt'),
     nodeId: params.nodeId,
+    fieldKey: params.fieldKey,
     x: params.x,
     y: params.y,
     w: params.w,
@@ -188,6 +190,7 @@ function addBadge(
     fontSize?: number
     alignRightFrom?: number
     nodeId?: string
+    fieldKey?: string
   },
 ): { x: number; w: number; h: number } {
   const fs = params.fontSize ?? 8.5
@@ -199,6 +202,7 @@ function addBadge(
     kind: 'rect',
     id: nextId('badge_bg'),
     nodeId: params.nodeId,
+    fieldKey: params.fieldKey,
     x,
     y: params.y,
     w,
@@ -221,6 +225,7 @@ function addBadge(
     valign: 'middle',
     lineSpacing: 1.1,
     nodeId: params.nodeId,
+    fieldKey: params.fieldKey,
     maxLines: 1,
   })
   return { x, w, h }
@@ -381,6 +386,7 @@ function renderAcademicCard(
       color: emp.tagText,
       fontSize: 8 * scale,
       nodeId: node.id,
+      fieldKey: `node.${node.id}.tag`,
     })
     titleAvailW = Math.max(0.9, titleAvailW - badge.w - 0.08)
   }
@@ -395,6 +401,7 @@ function renderAcademicCard(
     color: theme.text,
     lineSpacing: 1.25,
     nodeId: node.id,
+    fieldKey: `node.${node.id}.title`,
     maxLines: 2,
   })
   curY += Math.max(titleH, extra?.indexNumber !== undefined ? 0.28 : 0.22) + 0.05
@@ -439,6 +446,7 @@ function renderAcademicCard(
       kind: 'rect',
       id: nextId('formula_bg'),
       nodeId: node.id,
+      fieldKey: `node.${node.id}.formula`,
       x: innerX,
       y: curY,
       w: innerW,
@@ -462,6 +470,7 @@ function renderAcademicCard(
       valign: 'middle',
       lineSpacing: 1.2,
       nodeId: node.id,
+      fieldKey: `node.${node.id}.formula`,
       maxLines: 2,
     })
     curY += fh + 0.07
@@ -480,6 +489,7 @@ function renderAcademicCard(
       color: theme.textMuted,
       lineSpacing: 1.28,
       nodeId: node.id,
+      fieldKey: `node.${node.id}.summary`,
       maxLines: 2,
     })
     curY += sh + 0.05
@@ -488,9 +498,9 @@ function renderAcademicCard(
   // 分点要点列表
   const bodyFs = 10 * scale
   const bottomLimit = box.y + box.h - 0.08
-  for (const pt of node.points) {
+  node.points.forEach((pt, pIdx) => {
     const avail = bottomLimit - curY
-    if (avail < lineHeightIn(bodyFs, 1.2)) break
+    if (avail < lineHeightIn(bodyFs, 1.2)) return
     const maxLines = Math.max(1, Math.floor(avail / lineHeightIn(bodyFs, 1.32)))
     // 极简几何圆点
     primitives.push({
@@ -511,10 +521,11 @@ function renderAcademicCard(
       color: theme.textSecondary,
       lineSpacing: 1.3,
       nodeId: node.id,
+      fieldKey: `node.${node.id}.point.${pIdx}`,
       maxLines,
     })
     curY += ph + 0.045
-  }
+  })
 }
 
 /** 估算一张卡片在给定宽度与缩放下的理想内容高度 */
@@ -594,6 +605,7 @@ function renderHeaderAndFooter(
     bold: true,
     color: theme.text,
     lineSpacing: 1.15,
+    fieldKey: 'diagram.title',
     maxLines: 1,
   })
 
@@ -606,6 +618,7 @@ function renderHeaderAndFooter(
     fontSize: 10.5,
     color: theme.textMuted,
     lineSpacing: 1.2,
+    fieldKey: 'diagram.subtitle',
     maxLines: 1,
   })
 
@@ -640,6 +653,7 @@ function renderHeaderAndFooter(
     text: footer,
     fontSize: 8.5,
     color: theme.textMuted,
+    fieldKey: 'diagram.footerNote',
     maxLines: 1,
   })
   addText(primitives, {
@@ -678,6 +692,7 @@ function layoutHierarchyTree(
     primitives.push({
       kind: 'rect',
       id: nextId('root_box'),
+      fieldKey: 'diagram.rootConcept',
       x: rootX,
       y: rootY,
       w: rootW,
@@ -697,6 +712,7 @@ function layoutHierarchyTree(
       align: 'center',
       valign: 'middle',
       lineSpacing: 1.3,
+      fieldKey: 'diagram.rootConcept',
     })
 
     const busX = rootX + rootW + 0.36
@@ -805,6 +821,7 @@ function layoutHierarchyTree(
   primitives.push({
     kind: 'rect',
     id: nextId('root_box'),
+    fieldKey: 'diagram.rootConcept',
     x: rootX,
     y: rootY,
     w: rootW,
@@ -823,6 +840,7 @@ function layoutHierarchyTree(
     color: theme.primaryText,
     align: 'center',
     valign: 'middle',
+    fieldKey: 'diagram.rootConcept',
     maxLines: 2,
   })
 
@@ -1036,6 +1054,8 @@ function layoutLogicFlow(
           bold: true,
           color: theme.accent,
           align: 'center',
+          nodeId: node.id,
+          fieldKey: `node.${node.id}.nextLabel`,
           maxLines: 1,
         })
       }
@@ -1092,6 +1112,8 @@ function layoutLogicFlow(
         color: theme.accent,
         border: theme.accent,
         fontSize: 8 * scale,
+        nodeId: prevLastNode.id,
+        fieldKey: `node.${prevLastNode.id}.nextLabel`,
       })
     }
 
@@ -1133,6 +1155,8 @@ function layoutLogicFlow(
             bold: true,
             color: theme.accent,
             align: 'center',
+            nodeId: node.id,
+            fieldKey: `node.${node.id}.nextLabel`,
             maxLines: 1,
           })
         }
@@ -1271,8 +1295,14 @@ function layoutCompareMatrix(
       align: 'center',
       maxLines: 1,
       nodeId: node.id,
+      fieldKey: `node.${node.id}.title`,
     })
     const sub = node.formula || node.summary || node.tag || ''
+    const subFieldKey = node.formula
+      ? `node.${node.id}.formula`
+      : node.summary
+        ? `node.${node.id}.summary`
+        : `node.${node.id}.tag`
     if (sub) {
       addText(primitives, {
         x: cx + 0.12,
@@ -1285,6 +1315,7 @@ function layoutCompareMatrix(
         align: 'center',
         maxLines: 1,
         nodeId: node.id,
+        fieldKey: subFieldKey,
       })
     }
   })
@@ -1327,18 +1358,27 @@ function layoutCompareMatrix(
       const masked = isNodeMasked(node, opts)
 
       let cellText = '—'
+      let cellPointIdx = rIdx
       if (hasExplicitDims) {
-        const hit = parsedCols[cIdx].find((p) => p.dim === label)
-        if (hit) cellText = hit.val
-        else if (parsedCols[cIdx][rIdx]) cellText = parsedCols[cIdx][rIdx].val
+        const hitIdx = parsedCols[cIdx].findIndex((p) => p.dim === label)
+        if (hitIdx !== -1) {
+          cellText = parsedCols[cIdx][hitIdx].val
+          cellPointIdx = hitIdx
+        } else if (parsedCols[cIdx][rIdx]) {
+          cellText = parsedCols[cIdx][rIdx].val
+          cellPointIdx = rIdx
+        }
       } else if (node.points[rIdx]) {
         cellText = node.points[rIdx]
       }
+
+      const cellFieldKey = `node.${node.id}.point.${cellPointIdx}`
 
       primitives.push({
         kind: 'rect',
         id: nextId('mtx_cell'),
         nodeId: node.id,
+        fieldKey: cellFieldKey,
         x: cx,
         y: ry + 0.02,
         w: colW,
@@ -1354,6 +1394,7 @@ function layoutCompareMatrix(
           kind: 'mask',
           id: nextId('mtx_mask'),
           nodeId: node.id,
+          fieldKey: cellFieldKey,
           x: cx + 0.08,
           y: ry + 0.1,
           w: colW - 0.16,
@@ -1373,6 +1414,7 @@ function layoutCompareMatrix(
           valign: 'middle',
           lineSpacing: 1.3,
           nodeId: node.id,
+          fieldKey: cellFieldKey,
           maxLines: Math.max(2, Math.floor((rowH - 0.18) / lineHeightIn(10 * scale, 1.3))),
         })
       }
@@ -1479,6 +1521,7 @@ function layoutTimelineEvo(
       color: theme.isDark && emp.bar === theme.primary ? '#0B1219' : '#FFFFFF',
       fontSize: 8.8 * scale,
       nodeId: node.id,
+      fieldKey: `node.${node.id}.stageLabel`,
     })
 
     renderAcademicCard(
@@ -1533,6 +1576,7 @@ function layoutBoardStructure(
     bg: theme.primary,
     color: theme.primaryText,
     fontSize: 9,
+    fieldKey: 'diagram.rootConcept',
   })
 
   // 右侧副板书外框架
@@ -1664,6 +1708,7 @@ function layoutBoardStructure(
         fontSize: 10.5 * scale,
         bold: true,
         color: theme.text,
+        fieldKey: `sideNote.${sn.id}.title`,
         maxLines: 1,
       })
       const snBodyFs = (isFormula ? 9.6 : 9.2) * scale * (notesToDraw.length >= 4 ? 0.92 : 1)
@@ -1677,6 +1722,7 @@ function layoutBoardStructure(
         mono: isFormula,
         color: theme.textSecondary,
         lineSpacing: 1.28,
+        fieldKey: `sideNote.${sn.id}.content`,
         maxLines: Math.max(2, Math.floor((sCardH - 0.46) / lineHeightIn(snBodyFs, 1.28))),
       })
     })
@@ -1826,22 +1872,29 @@ function layoutReasoningTree(
   const innerW = CONTENT_W - padX * 2
   const n = branches.length
 
-  // 解析每条分支的纵向步骤列表：[分支假设头, ...中间推理步, 终局结论框]
+  // 解析每条分支的纵向步骤列表（保留精准 fieldKey 映射）：[分支假设头, ...中间推理步, 终局结论框]
   const branchSteps = branches.map((node) => {
-    const rawMid: string[] = []
-    if (node.formula) rawMid.push(node.formula)
-    rawMid.push(...node.points)
+    const rawMid: Array<{ text: string; fieldKey: string }> = []
+    if (node.formula) {
+      rawMid.push({ text: node.formula, fieldKey: `node.${node.id}.formula` })
+    }
+    node.points.forEach((pt, idx) => {
+      rawMid.push({ text: pt, fieldKey: `node.${node.id}.point.${idx}` })
+    })
 
-    let conclusion = node.conclusion?.trim()
+    let conclusionText = node.conclusion?.trim() || ''
+    let conclusionKey = `node.${node.id}.conclusion`
     let intermediates = rawMid
-    if (!conclusion && rawMid.length >= 2) {
-      conclusion = rawMid[rawMid.length - 1]
+    if (!conclusionText && rawMid.length >= 2) {
+      const last = rawMid[rawMid.length - 1]
+      conclusionText = last.text
+      conclusionKey = last.fieldKey
       intermediates = rawMid.slice(0, -1)
-    } else if (!conclusion && rawMid.length === 1) {
-      conclusion = rawMid[0]
+    } else if (!conclusionText && rawMid.length === 1) {
+      conclusionText = rawMid[0].text
+      conclusionKey = rawMid[0].fieldKey
       intermediates = []
     }
-    // 控制单支最多 4 个中间步 + 1 结论 + 1 头 = 6 层，避免过度压缩
     if (intermediates.length > 4) {
       intermediates = intermediates.slice(0, 4)
     }
@@ -1849,7 +1902,8 @@ function layoutReasoningTree(
       node,
       head: node.title,
       intermediates,
-      conclusion: conclusion || '得出结论',
+      conclusion: conclusionText || '得出结论',
+      conclusionKey,
     }
   })
 
@@ -1869,6 +1923,7 @@ function layoutReasoningTree(
   primitives.push({
     kind: 'rect',
     id: nextId('rt_root'),
+    fieldKey: 'diagram.rootConcept',
     x: rootX,
     y: rootY,
     w: rootW,
@@ -1889,6 +1944,7 @@ function layoutReasoningTree(
     color: theme.text,
     align: 'center',
     valign: 'middle',
+    fieldKey: 'diagram.rootConcept',
     maxLines: 2,
   })
 
@@ -1937,7 +1993,7 @@ function layoutReasoningTree(
   const scale = Math.min(baseScale, n >= 4 ? 0.88 : maxDepth >= 5 ? 0.9 : 1.0)
 
   branchSteps.forEach((branch, colIdx) => {
-    const { node, head, intermediates, conclusion } = branch
+    const { node, head, intermediates, conclusion, conclusionKey } = branch
     const pal = getReasoningPalette(node, theme)
     const cx = startColsX + colIdx * (colW + colGap)
     const centerX = cx + colW / 2
@@ -1975,6 +2031,7 @@ function layoutReasoningTree(
     const drawStepBox = (
       stepIdx: number,
       text: string,
+      fieldKey: string,
       style: {
         fill: string
         stroke?: string
@@ -2007,6 +2064,7 @@ function layoutReasoningTree(
           kind: 'mask',
           id: nextId('rt_mask'),
           nodeId: node.id,
+          fieldKey,
           x: cx,
           y,
           w: colW,
@@ -2021,6 +2079,7 @@ function layoutReasoningTree(
         kind: 'rect',
         id: nextId('rt_box'),
         nodeId: node.id,
+        fieldKey,
         x: cx,
         y,
         w: colW,
@@ -2044,12 +2103,13 @@ function layoutReasoningTree(
         valign: 'middle',
         lineSpacing: 1.24,
         nodeId: node.id,
+        fieldKey,
         maxLines: 2,
       })
     }
 
     // 1. 分支假设头（浅语义底 + 语义边框 + 语义粗字）
-    drawStepBox(0, head, {
+    drawStepBox(0, head, `node.${node.id}.title`, {
       fill: pal.headBg,
       stroke: pal.headBorder,
       strokeWidth: 1.5,
@@ -2059,11 +2119,12 @@ function layoutReasoningTree(
     })
 
     // 2. 中间推理步骤（前段极简浅灰底，临门一脚转淡语义底色）
-    intermediates.forEach((stepText, i) => {
+    intermediates.forEach((stepItem, i) => {
       const isLastMid = i === intermediates.length - 1 && intermediates.length >= 2
       drawStepBox(
         i + 1,
-        stepText,
+        stepItem.text,
+        stepItem.fieldKey,
         isLastMid
           ? {
               fill: pal.midTintBg,
@@ -2085,6 +2146,7 @@ function layoutReasoningTree(
     drawStepBox(
       1 + intermediates.length,
       conclusion,
+      conclusionKey,
       {
         fill: pal.finalBg,
         color: pal.finalText,

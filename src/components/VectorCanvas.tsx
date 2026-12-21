@@ -8,6 +8,7 @@ const FONT_MONO = "'JetBrains Mono', 'Cascadia Code', Consolas, 'Microsoft YaHei
 interface VectorCanvasProps {
   scene: VectorScene
   selectedNodeId?: string | null
+  activeFieldKey?: string | null
   interactive?: boolean
   onSelectNode?: (nodeId: string) => void
   onToggleRevealMask?: (nodeId: string) => void
@@ -186,6 +187,7 @@ function renderSvgPrimitive(
 export function VectorCanvas({
   scene,
   selectedNodeId,
+  activeFieldKey,
   interactive = true,
   onSelectNode,
   onToggleRevealMask,
@@ -194,6 +196,46 @@ export function VectorCanvas({
   const vw = scene.width * PX
   const vh = scene.height * PX
   const theme = ACADEMIC_THEMES[scene.themeId]
+
+  // 计算当前正在编辑字段在画布中的精确联合包围盒（支持任意图型、文字行、公式栏、胶囊与副板书）
+  const highlightBox = (() => {
+    if (!activeFieldKey) return null
+    let minX = Infinity
+    let minY = Infinity
+    let maxX = -Infinity
+    let maxY = -Infinity
+    let hit = false
+
+    for (const p of scene.primitives) {
+      if ((p.kind === 'rect' || p.kind === 'text' || p.kind === 'mask') && p.fieldKey === activeFieldKey) {
+        hit = true
+        minX = Math.min(minX, p.x)
+        minY = Math.min(minY, p.y)
+        maxX = Math.max(maxX, p.x + p.w)
+        maxY = Math.max(maxY, p.y + p.h)
+      }
+    }
+
+    // 兜底：若当前正在编辑某节点的字段（例如挖空模式下编辑要点，或某字段在当前图型隐藏），优雅回退高亮整个节点卡片
+    if (!hit && activeFieldKey.startsWith('node.')) {
+      const nid = activeFieldKey.split('.')[1]
+      const hb = scene.hitboxes.find((h) => h.nodeId === nid)
+      if (hb) {
+        return { x: hb.x * PX, y: hb.y * PX, w: hb.w * PX, h: hb.h * PX, fallbackNode: true }
+      }
+      return null
+    }
+
+    if (!hit) return null
+    const pad = 5
+    return {
+      x: Math.max(2, minX * PX - pad),
+      y: Math.max(2, minY * PX - pad),
+      w: Math.min(vw - 4, (maxX - minX) * PX + pad * 2),
+      h: Math.min(vh - 4, (maxY - minY) * PX + pad * 2),
+      fallbackNode: false,
+    }
+  })()
 
   return (
     <svg
@@ -224,7 +266,8 @@ export function VectorCanvas({
               ry={10}
               fill="transparent"
               stroke={isSelected ? theme.accent : 'transparent'}
-              strokeWidth={isSelected ? 2.6 : 0}
+              strokeWidth={isSelected ? 2.2 : 0}
+              strokeOpacity={isSelected && highlightBox ? 0.35 : 1}
               strokeDasharray={isSelected ? undefined : '4 4'}
               className="cursor-pointer transition-colors hover:stroke-[#C44D34]/50"
               onClick={() => onSelectNode?.(hb.nodeId)}
@@ -236,6 +279,70 @@ export function VectorCanvas({
       {scene.primitives
         .filter((p) => p.kind === 'mask')
         .map((p) => renderSvgPrimitive(p, scene.themeId, onToggleRevealMask))}
+
+      {/* 编辑聚焦实时定位高亮层（纯前端交互提示，绝不写入导出的 PPTX/SVG） */}
+      {highlightBox && (
+        <g style={{ pointerEvents: 'none' }}>
+          {/* 柔和发光外晕 */}
+          <rect
+            x={highlightBox.x - 3}
+            y={highlightBox.y - 3}
+            width={highlightBox.w + 6}
+            height={highlightBox.h + 6}
+            rx={11}
+            ry={11}
+            fill="none"
+            stroke="#F59E0B"
+            strokeWidth={6}
+            strokeOpacity={0.28}
+          />
+          {/* 荧光半透明底衬 + 醒目编辑焦点框 */}
+          <rect
+            x={highlightBox.x}
+            y={highlightBox.y}
+            width={highlightBox.w}
+            height={highlightBox.h}
+            rx={8}
+            ry={8}
+            fill={theme.isDark ? '#F59E0B' : '#FEF08A'}
+            fillOpacity={theme.isDark ? 0.16 : 0.28}
+            stroke={theme.isDark ? '#FBBF24' : '#D97706'}
+            strokeWidth={2.5}
+          />
+          {/* 悬浮角标：一眼锁定正在编辑的精确位置 */}
+          {(() => {
+            const tagW = highlightBox.fallbackNode ? 124 : 84
+            const tagH = 20
+            const tagX = Math.min(vw - tagW - 6, Math.max(6, highlightBox.x + highlightBox.w - tagW))
+            const tagY = highlightBox.y >= tagH + 6 ? highlightBox.y - tagH - 4 : highlightBox.y + highlightBox.h + 4
+            return (
+              <g>
+                <rect
+                  x={tagX}
+                  y={tagY}
+                  width={tagW}
+                  height={tagH}
+                  rx={5}
+                  ry={5}
+                  fill={theme.isDark ? '#F59E0B' : '#D97706'}
+                />
+                <text
+                  x={tagX + tagW / 2}
+                  y={tagY + tagH / 2 + 0.5}
+                  fontFamily={FONT_SANS}
+                  fontSize={10.5}
+                  fontWeight={700}
+                  fill={theme.isDark ? '#111820' : '#FFFFFF'}
+                  textAnchor="middle"
+                  dominantBaseline="central"
+                >
+                  {highlightBox.fallbackNode ? '✎ 节点内编辑中' : '✎ 正在编辑'}
+                </text>
+              </g>
+            )
+          })()}
+        </g>
+      )}
     </svg>
   )
 }

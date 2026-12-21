@@ -19,6 +19,7 @@ interface NodeInspectorProps {
   diagram: LessonDiagram
   selectedNodeId: string | null
   onSelectNode: (id: string) => void
+  onFocusField?: (fieldKey: string | null) => void
   onUpdateDiagram: (next: LessonDiagram) => void
 }
 
@@ -26,9 +27,15 @@ export function NodeInspector({
   diagram,
   selectedNodeId,
   onSelectNode,
+  onFocusField,
   onUpdateDiagram,
 }: NodeInspectorProps) {
   const [tab, setTab] = useState<'nodes' | 'board'>('nodes')
+
+  const bindFocus = (fieldKey: string) => ({
+    onFocus: () => onFocusField?.(fieldKey),
+    onBlur: () => onFocusField?.(null),
+  })
 
   const activeNode =
     diagram.nodes.find((n) => n.id === selectedNodeId) ?? diagram.nodes[0] ?? null
@@ -216,7 +223,8 @@ export function NodeInspector({
                     type="text"
                     value={activeNode.title}
                     onChange={(e) => updateNode(activeNode.id, { title: e.target.value })}
-                    className="w-full rounded-md border border-[#DFD9CE] bg-white px-2.5 py-1.5 text-xs text-[#1C1917] focus:border-[#C44D34] focus:outline-none"
+                    {...bindFocus(`node.${activeNode.id}.title`)}
+                    className="w-full rounded-md border border-[#DFD9CE] bg-white px-2.5 py-1.5 text-xs text-[#1C1917] focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                   />
                 </label>
 
@@ -228,7 +236,8 @@ export function NodeInspector({
                       placeholder="如 高考高频"
                       value={activeNode.tag ?? ''}
                       onChange={(e) => updateNode(activeNode.id, { tag: e.target.value || undefined })}
-                      className="w-full rounded-md border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs focus:border-[#C44D34] focus:outline-none"
+                      {...bindFocus(`node.${activeNode.id}.tag`)}
+                      className="w-full rounded-md border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                     />
                   </label>
                   <label className="block">
@@ -240,7 +249,8 @@ export function NodeInspector({
                       onChange={(e) =>
                         updateNode(activeNode.id, { stageLabel: e.target.value || undefined })
                       }
-                      className="w-full rounded-md border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs focus:border-[#C44D34] focus:outline-none"
+                      {...bindFocus(`node.${activeNode.id}.stageLabel`)}
+                      className="w-full rounded-md border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                     />
                   </label>
                 </div>
@@ -255,7 +265,7 @@ export function NodeInspector({
                       onChange={(e) =>
                         updateNode(activeNode.id, { emphasis: e.target.value as NodeEmphasis })
                       }
-                      className="w-full rounded-md border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs focus:border-[#C44D34] focus:outline-none"
+                      className="w-full rounded-md border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs focus:border-[#D97706] focus:outline-none"
                     >
                       <option value="normal">标准主体 / 蓝灰讨论</option>
                       <option value="key">重点强调 / 翠绿成立</option>
@@ -271,7 +281,8 @@ export function NodeInspector({
                       onChange={(e) =>
                         updateNode(activeNode.id, { nextLabel: e.target.value || undefined })
                       }
-                      className="w-full rounded-md border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs focus:border-[#C44D34] focus:outline-none"
+                      {...bindFocus(`node.${activeNode.id}.nextLabel`)}
+                      className="w-full rounded-md border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                     />
                   </label>
                 </div>
@@ -287,7 +298,8 @@ export function NodeInspector({
                     onChange={(e) =>
                       updateNode(activeNode.id, { formula: e.target.value || undefined })
                     }
-                    className="w-full rounded-md border border-[#DFD9CE] bg-[#FAF8F4] px-2.5 py-1.5 font-mono text-xs focus:border-[#C44D34] focus:bg-white focus:outline-none"
+                    {...bindFocus(`node.${activeNode.id}.formula`)}
+                    className="w-full rounded-md border border-[#DFD9CE] bg-[#FAF8F4] px-2.5 py-1.5 font-mono text-xs focus:border-[#D97706] focus:bg-white focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                   />
                 </label>
 
@@ -302,7 +314,8 @@ export function NodeInspector({
                     onChange={(e) =>
                       updateNode(activeNode.id, { conclusion: e.target.value || undefined })
                     }
-                    className="w-full rounded-md border border-[#DFD9CE] bg-white px-2.5 py-1.5 text-xs font-semibold focus:border-[#C44D34] focus:outline-none"
+                    {...bindFocus(`node.${activeNode.id}.conclusion`)}
+                    className="w-full rounded-md border border-[#DFD9CE] bg-white px-2.5 py-1.5 text-xs font-semibold focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                   />
                 </label>
 
@@ -351,7 +364,8 @@ export function NodeInspector({
                             nextPts[pIdx] = e.target.value
                             updateNode(activeNode.id, { points: nextPts })
                           }}
-                          className="flex-1 resize-none rounded-md border border-[#DFD9CE] bg-white px-2 py-1 text-xs leading-relaxed focus:border-[#C44D34] focus:outline-none"
+                          {...bindFocus(`node.${activeNode.id}.point.${pIdx}`)}
+                          className="flex-1 resize-none rounded-md border border-[#DFD9CE] bg-white px-2 py-1 text-xs leading-relaxed focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                         />
                         <button
                           type="button"
@@ -385,7 +399,8 @@ export function NodeInspector({
                 type="text"
                 value={diagram.title}
                 onChange={(e) => onUpdateDiagram({ ...diagram, title: e.target.value })}
-                className="w-full rounded-md border border-[#DFD9CE] px-2.5 py-1.5 text-xs focus:border-[#C44D34] focus:outline-none"
+                {...bindFocus('diagram.title')}
+                className="w-full rounded-md border border-[#DFD9CE] px-2.5 py-1.5 text-xs focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
               />
             </label>
             <label className="block">
@@ -394,7 +409,8 @@ export function NodeInspector({
                 type="text"
                 value={diagram.subtitle}
                 onChange={(e) => onUpdateDiagram({ ...diagram, subtitle: e.target.value })}
-                className="w-full rounded-md border border-[#DFD9CE] px-2.5 py-1.5 text-xs focus:border-[#C44D34] focus:outline-none"
+                {...bindFocus('diagram.subtitle')}
+                className="w-full rounded-md border border-[#DFD9CE] px-2.5 py-1.5 text-xs focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
               />
             </label>
             <label className="block">
@@ -403,7 +419,8 @@ export function NodeInspector({
                 type="text"
                 value={diagram.rootConcept}
                 onChange={(e) => onUpdateDiagram({ ...diagram, rootConcept: e.target.value })}
-                className="w-full rounded-md border border-[#DFD9CE] px-2.5 py-1.5 text-xs focus:border-[#C44D34] focus:outline-none"
+                {...bindFocus('diagram.rootConcept')}
+                className="w-full rounded-md border border-[#DFD9CE] px-2.5 py-1.5 text-xs focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
               />
             </label>
             <label className="block">
@@ -412,7 +429,8 @@ export function NodeInspector({
                 type="text"
                 value={diagram.footerNote ?? ''}
                 onChange={(e) => onUpdateDiagram({ ...diagram, footerNote: e.target.value })}
-                className="w-full rounded-md border border-[#DFD9CE] px-2.5 py-1.5 text-xs focus:border-[#C44D34] focus:outline-none"
+                {...bindFocus('diagram.footerNote')}
+                className="w-full rounded-md border border-[#DFD9CE] px-2.5 py-1.5 text-xs focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
               />
             </label>
           </div>
@@ -453,7 +471,8 @@ export function NodeInspector({
                     type="text"
                     value={sn.title}
                     onChange={(e) => updateSideNote(sn.id, { title: e.target.value })}
-                    className="flex-1 rounded border border-[#DFD9CE] bg-white px-2 py-1 text-xs font-medium"
+                    {...bindFocus(`sideNote.${sn.id}.title`)}
+                    className="flex-1 rounded border border-[#DFD9CE] bg-white px-2 py-1 text-xs font-medium focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -467,7 +486,8 @@ export function NodeInspector({
                   rows={3}
                   value={sn.content}
                   onChange={(e) => updateSideNote(sn.id, { content: e.target.value })}
-                  className="w-full resize-none rounded border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs leading-relaxed focus:border-[#C44D34] focus:outline-none"
+                  {...bindFocus(`sideNote.${sn.id}.content`)}
+                  className="w-full resize-none rounded border border-[#DFD9CE] bg-white px-2 py-1.5 text-xs leading-relaxed focus:border-[#D97706] focus:ring-2 focus:ring-amber-200/70 focus:outline-none"
                 />
               </div>
             ))}
